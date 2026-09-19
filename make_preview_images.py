@@ -46,7 +46,7 @@ def skins_preview():
                             radius=10, fill=(255, 255, 255),
                             outline=(210, 210, 210), width=1)
         # 皮肤第一帧
-        fp = os.path.join(BASE, "assets", "skins", skin, "frames", "f_0_0.png")
+        fp = os.path.join(BASE, "assets", skin, "frames", "f_0_0.png")
         try:
             im = Image.open(fp).convert("RGBA")
         except Exception:

@@ -1,7 +1,7 @@
 # -*- coding: utf-8 -*-
 """批量 AI 超分皮肤帧（并行 + 断点续跑）。
-输入: assets/skins/<skin>/frames/*.png
-输出: assets/skins/<skin>/hd/*.png（124x93 -> 248x186）
+输入: assets/<skin>/frames/*.png
+输出: assets/<skin>/hd/*.png（124x93 -> 248x186）
 用法: python upscale_frames.py [--skins clippy,rover] [--workers 6]
 """
 import argparse
@@ -30,8 +30,8 @@ def upscale_one(skin, src, dst):
 
 
 def process_skin(skin, workers, progress):
-    frames_dir = os.path.join(BASE, "assets", "skins", skin, "frames")
-    hd_dir = os.path.join(BASE, "assets", "skins", skin, "hd")
+    frames_dir = os.path.join(BASE, "assets", skin, "frames")
+    hd_dir = os.path.join(BASE, "assets", skin, "hd")
     if not os.path.isdir(frames_dir):
         print("跳过（无 frames）:", skin)
         return

@@ -52,13 +52,13 @@ This project uses **DeepSeekV4-Flash-0731** for vibe coding.
 - **Chinese/English menu toggle**
 - Left-drag / double-click surprise / hover wave
 - **Exit animation**: plays the current skin's "Goodbye" before quitting
-- **Settings persistence**: all settings auto-saved to `settings.json`, restored on restart
+- **Settings persistence**: all settings auto-saved to `%LOCALAPPDATA%\ClippyPet\settings.json`, restored on restart
 - Natural idle animation: each idle pose shows for 2.5–4.5 s, then transitions gracefully through the closing frames
 
 ## 🚀 Run
 
 ### Option 1: Run the exe (recommended)
-Build output is the single file `dist/ClippyPet-v0.2.4.exe` (onefile) — double-click to run. **No Python needed**; the single file runs directly.
+Build output is the single file `dist/ClippyPet-v0.2.5.exe` (onefile) — double-click to run. **No Python needed**; the single file runs directly.
 
 ### Option 2: Run from source
 ```bash
@@ -78,11 +78,11 @@ Water/exercise reminders (toggle + settings), Pomodoro (start/stop/settings), pe
 ## 🛠 Build the exe
 
 ```bash
-python -m PyInstaller --noconfirm --clean ClippyPet-v0.2.4.spec
+python -m PyInstaller --noconfirm --clean ClippyPet-v0.2.5.spec
 ```
-- Output: `dist/ClippyPet-v0.2.4.exe` (onefile, bundles all skin assets)
+- Output: `dist/ClippyPet-v0.2.5.exe` (onefile, bundles all skin assets)
 - Generate icon: `python make_icon.py` (creates `clippy.ico` from Clippy's first frame)
-- After packaging, `settings.json` is persisted next to the exe
+- Settings and rotating error logs live in `%LOCALAPPDATA%\ClippyPet\`. On first launch, legacy settings beside the exe/source are migrated; the old file is retained.
 
 ## 📁 Project Layout
 
@@ -90,14 +90,13 @@ python -m PyInstaller --noconfirm --clean ClippyPet-v0.2.4.spec
 clippy-pet/
 ├── clippy_pet.py            # Main program (animation engine + reminders + Pomodoro + hotkeys + menus)
 ├── assets/
-│   ├── skins/<skin>/        # 10 skins: frames/*.png sprite frames + animations.json
+│   ├── <skin>/        # 10 skins: frames/*.png sprite frames + animations.json
 │   └── dl/skins/<skin>/     # Original official assets (agent.js + map.png)
-├── extract_skins.py         # Skin extraction script (rebuilds skins/ from raw assets)
-├── ClippyPet-v0.2.4.spec   # PyInstaller build config
+├── extract_skins.py         # Skin extraction script (rebuilds assets/<skin>/ from raw assets)
+├── ClippyPet-v0.2.5.spec   # PyInstaller build config
 ├── make_icon.py             # exe icon generator
 ├── launch.py                # Background launcher (Task Scheduler based, survives terminal cleanup)
 ├── run_clippy-pet.bat       # No-console startup script (via Task Scheduler)
-├── settings.json            # User settings (auto-generated)
 └── Test scripts: smoke_test.py, hotkey_test.py, pomo_anim_test.py,
     skin_switch_test.py, skin_menu_test.py, dnd_pin_test.py, dnd_zorder_test.py,
     chrome_f11_test.py, idle_anim_test.py, reminder_settings_test.py,
@@ -106,9 +105,23 @@ clippy-pet/
 
 ## ⚙️ Configuration
 
-All settings are saved to `settings.json` automatically when changed via menus (language, skin, zoom, pin, DND, autostart, hotkey toggle, reminder intervals, Pomodoro durations, etc.). You may also edit the file directly (quit the app first).
+All settings are saved to `%LOCALAPPDATA%\ClippyPet\settings.json` automatically when changed via menus or reminder bubbles (language, skin, zoom, pin, DND, autostart, hotkey toggle, reminder intervals, Pomodoro durations, etc.). You may also edit the file directly (quit the app first).
 
 ## 📦 Asset Source
 
 - Repository: [clippyjs/clippy.js](https://github.com/clippyjs/clippy.js) (MIT License)
 - Assets: `agents/<name>/agent.js` (animation definitions) + `map.png` (sprite sheet)
+
+## Performance and regression checks
+
+Switch/exit animations take priority over ordinary actions. Failed skin loads restore the previous skin. Hotkeys are polled on the Tk thread every 15 ms only while enabled; very short presses or a busy UI can still be missed. The frame LRU uses at most 200 frames and a 64 MiB RGBA pixel budget (not a whole-process memory limit).
+
+Fullscreen DND pauses animation decoding/rendering and dismisses bubbles while reminder/Pomodoro timers continue. Animation resumes on restore. Asset tools and the app use `assets/<skin>/`; releases bundle only the ten runtime `frames/` directories and animation JSON files, excluding originals, legacy copies and HD intermediates. Invalid settings fall back to defaults, saves use atomic replacement, and failures are logged to `clippy.log` in the user data directory.
+
+Run deterministic tests without a desktop:
+
+```bash
+python -m unittest discover -s tests -v
+```
+
+Run the existing `*_test.py` Windows/Tk desktop scripts as separate processes.

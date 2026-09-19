@@ -2,7 +2,7 @@
 """
 从 clippyjs/clippy.js 官方 agents 素材提取任意皮肤精灵帧。
 输入: assets/dl/skins/<skin>/agent.js + map.png
-输出: assets/skins/<skin>/frames/*.png + animations.json
+输出: assets/<skin>/frames/*.png + animations.json
 用法: python extract_skins.py [skin...]   （缺省提取全部）
 """
 import json
@@ -13,7 +13,7 @@ from PIL import Image
 
 BASE = os.path.dirname(os.path.abspath(__file__))
 DL = os.path.join(BASE, "assets", "dl", "skins")
-OUT_ROOT = os.path.join(BASE, "assets", "skins")
+OUT_ROOT = os.path.join(BASE, "assets")
 
 SKIN_IDS = ["clippy", "bonzi", "f1", "genie", "genius",
             "links", "merlin", "peedy", "rocky", "rover"]

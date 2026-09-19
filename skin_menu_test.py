@@ -31,6 +31,11 @@ assert counts["merlin"] < counts["clippy"], counts  # 老式助手缺部分动�
 
 # 切回 clippy：菜单恢复全量
 pet._set_skin("clippy")
+for _ in range(600):
+    pet._step()
+    if not pet._skin_switching:
+        break
+assert pet.skin == "clippy"
 pet._build_menu()
 assert len(pet._perform_items_for_skin()) == len(cp.PERFORM_ITEMS)
 print("SKIN-MENU OK: clippy=%d rover=%d merlin=%d" %

@@ -1,16 +1,24 @@
 # -*- coding: utf-8 -*-
-"""压缩 onefile 单 exe 为发布 zip。
-输入: dist/ClippyPet-v0.2.4.exe
-输出: <TEMP>/clippy-release/ClippyPet-v0.2.4-windows.zip（内含单个 exe）"""
-import os
+"""Package the Windows executable and write checksums into dist/."""
+import hashlib
+from pathlib import Path
 import zipfile
 
-SRC = os.path.abspath("dist/ClippyPet-v0.2.4.exe")
-OUT = os.path.join(os.environ.get("TEMP", "/tmp"),
-                   "clippy-release", "ClippyPet-v0.2.4-windows.zip")
-os.makedirs(os.path.dirname(OUT), exist_ok=True)
+BASE = Path(__file__).resolve().parent
+NAME = "ClippyPet-v0.2.5"
 
-with zipfile.ZipFile(OUT, "w", zipfile.ZIP_DEFLATED, compresslevel=6) as z:
-    z.write(SRC, os.path.basename(SRC))
-print("ZIP OK:", OUT)
-print("大小:", round(os.path.getsize(OUT) / 1048576, 1), "MB")
+
+def main():
+    source = BASE / "dist" / (NAME + ".exe")
+    archive = source.with_name(NAME + "-windows.zip")
+    with zipfile.ZipFile(archive, "w", zipfile.ZIP_DEFLATED, compresslevel=6) as bundle:
+        bundle.write(source, source.name)
+    lines = [hashlib.sha256(path.read_bytes()).hexdigest() + "  " + path.name
+             for path in (source, archive)]
+    source.with_name("SHA256SUMS.txt").write_text("\n".join(lines) + "\n", encoding="ascii")
+    print(archive)
+    print("ZIP MiB:", round(archive.stat().st_size / 1048576, 2))
+
+
+if __name__ == "__main__":
+    main()

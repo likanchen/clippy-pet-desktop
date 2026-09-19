@@ -52,13 +52,13 @@
 - **中英文菜单切换**
 - 左键拖动 / 双击惊讶 / 悬停挥手
 - **退出效果**：播放当前皮肤的「再见」动画后退出
-- **设置持久化**：所有设置自动保存到 `settings.json`，重启保持
+- **设置持久化**：所有设置自动保存到 `%LOCALAPPDATA%\ClippyPet\settings.json`，重启保持
 - 待机动画自然化：每个待机动作展示 2.5~4.5 秒，经收尾帧优雅切换
 
 ## 🚀 运行
 
 ### 方式一：直接运行 exe（推荐）
-打包产物为 `dist/ClippyPet-v0.2.4.exe`（onefile 单文件），双击即可，**无需安装 Python**；单文件可直接运行。
+打包产物为 `dist/ClippyPet-v0.2.5.exe`（onefile 单文件），双击即可，**无需安装 Python**；单文件可直接运行。
 
 ### 方式二：源码运行
 ```bash
@@ -78,11 +78,11 @@ python clippy_pet.py
 ## 🛠 打包成 exe
 
 ```bash
-python -m PyInstaller --noconfirm --clean ClippyPet-v0.2.4.spec
+python -m PyInstaller --noconfirm --clean ClippyPet-v0.2.5.spec
 ```
-- 产物：`dist/ClippyPet-v0.2.4.exe`（onefile，内嵌全部皮肤素材）
+- 产物：`dist/ClippyPet-v0.2.5.exe`（onefile，内嵌全部皮肤素材）
 - 生成图标：`python make_icon.py`（从 Clippy 第一帧生成 `clippy.ico`）
-- 打包后 `settings.json` 自动持久化到 exe 所在目录
+- 配置和轮转错误日志保存到 `%LOCALAPPDATA%\ClippyPet\`；首次启动会读取并迁移 exe / 源码目录中的旧 `settings.json`，旧文件保留。
 
 ## 📁 项目结构
 
@@ -90,14 +90,13 @@ python -m PyInstaller --noconfirm --clean ClippyPet-v0.2.4.spec
 clippy-pet/
 ├── clippy_pet.py            # 主程序（动画引擎 + 提醒 + 番茄钟 + 快捷键 + 菜单）
 ├── assets/
-│   ├── skins/<皮肤>/        # 10 款皮肤：frames/*.png 精灵帧 + animations.json
+│   ├── <皮肤>/        # 10 款皮肤：frames/*.png 精灵帧 + animations.json
 │   └── dl/skins/<皮肤>/     # 原始官方素材（agent.js + map.png）
-├── extract_skins.py         # 皮肤素材提取脚本（从原始素材重建 skins/）
-├── ClippyPet-v0.2.4.spec   # PyInstaller 打包配置
+├── extract_skins.py         # 皮肤素材提取脚本（从原始素材重建 assets/<皮肤>/）
+├── ClippyPet-v0.2.5.spec   # PyInstaller 打包配置
 ├── make_icon.py             # exe 图标生成脚本
 ├── launch.py                # 后台启动器（计划任务方式，避免被终端清理）
 ├── run_clippy-pet.bat        # 无控制台启动脚本（经计划任务）
-├── settings.json            # 用户设置（自动生成）
 └── 测试脚本: smoke_test.py（冒烟）、hotkey_test.py、pomo_anim_test.py、
     skin_switch_test.py、skin_menu_test.py、dnd_pin_test.py、dnd_zorder_test.py、
     chrome_f11_test.py、idle_anim_test.py、reminder_settings_test.py、
@@ -106,9 +105,26 @@ clippy-pet/
 
 ## ⚙️ 配置
 
-所有设置通过菜单修改后自动保存到 `settings.json`（语言、皮肤、缩放、置顶、免打扰、自启、快捷键开关、提醒间隔、番茄钟时长等）。也可直接编辑该文件（需先退出程序）。
+所有设置通过菜单或提醒气泡修改后自动保存到 `%LOCALAPPDATA%\ClippyPet\settings.json`（语言、皮肤、缩放、置顶、免打扰、自启、快捷键开关、提醒间隔、番茄钟时长等）。也可直接编辑该文件（需先退出程序）。
 
 ## 📦 素材来源
 
 - 仓库：[clippyjs/clippy.js](https://github.com/clippyjs/clippy.js)（MIT License）
 - 素材路径：`agents/<角色>/agent.js`（动画定义）+ `map.png`（精灵表）
+
+## 性能与回归验证
+
+- 换肤和退出动画拥有更高优先级，双击、提醒不会覆盖它们的完成回调；换肤资源加载失败会恢复旧皮肤。
+- 快捷键在启用时由 Tk 主线程每 15 ms 轮询，关闭后取消轮询。极短按键或 UI 繁忙时仍可能漏采样。
+- 帧缓存同时限制为最多 200 帧和 64 MiB RGBA 像素预算，缩放越大，缓存帧数越少；这不是整个进程的内存上限。
+- 全屏免打扰时暂停动画加载和绘制、关闭已有气泡，提醒和番茄钟继续计时；恢复后继续动画。
+- 素材生成和运行统一使用 `assets/<皮肤>/`。发布仅包含十款皮肤的 `frames/` 和 `animations.json`，不打包 `assets/dl/`、旧 `assets/skins/` 或 HD 中间产物。
+- 配置按类型和范围校验，无效字段使用默认值；保存使用独立临时文件与原子替换，错误写入用户目录的 `clippy.log`。
+
+无需桌面窗口的回归测试：
+
+```bash
+python -m unittest discover -s tests -v
+```
+
+原有 `*_test.py` 是 Windows/Tk 桌面测试，需逐个作为独立进程运行。

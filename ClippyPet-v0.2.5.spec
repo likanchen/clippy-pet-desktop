@@ -1,12 +1,22 @@
 # -*- mode: python ; coding: utf-8 -*-
 # onefile 打包：素材与运行时全部打进单个 exe
-# settings.json 由程序在运行时写入 exe 旁（APP_DIR = sys.executable 目录）
+# Settings/logs are stored in the user data directory.
+from pathlib import Path
+
+# Explicit runtime inputs: exclude original sprites, legacy copies and HD scratch assets.
+asset_root = Path(SPECPATH) / "assets"
+skin_ids = ("clippy", "merlin", "genie", "bonzi", "peedy",
+            "rover", "links", "rocky", "f1", "genius")
+runtime_data = []
+for skin in skin_ids:
+    runtime_data.append((str(asset_root / skin / "animations.json"), "assets/" + skin))
+    runtime_data.append((str(asset_root / skin / "frames"), "assets/" + skin + "/frames"))
 
 a = Analysis(
     ['clippy_pet.py'],
     pathex=[],
     binaries=[],
-    datas=[('assets', 'assets')],
+    datas=runtime_data,
     hiddenimports=[],
     hookspath=[],
     hooksconfig={},
@@ -23,7 +33,7 @@ exe = EXE(
     a.binaries,
     a.datas,
     [],
-    name='ClippyPet-v0.2.4',
+    name='ClippyPet-v0.2.5',
     debug=False,
     bootloader_ignore_signals=False,
     strip=False,

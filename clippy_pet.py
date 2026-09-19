@@ -1,6 +1,6 @@
 # -*- coding: utf-8 -*-
 """
-Clippy 桌面宠物 v0.2.4 —— 官方 Clippy 素材逐帧动画 + 换肤/提醒/番茄钟/快捷键
+Clippy 桌面宠物 v0.2.5 —— 官方 Clippy 素材逐帧动画 + 换肤/提醒/番茄钟/快捷键
 素材: smore-inc/clippy.js 官方 Clippy agent (map.png 精灵表 + agent.js 动画定义)
 功能: 喝水提醒 / 锻炼提醒 / 番茄钟 / 交互动作 / 拖动 / 右键菜单 / 中英文切换。
 运行: python clippy_pet.py    （依赖 Pillow：pip install Pillow）
@@ -12,7 +12,9 @@ import json
 import os
 import random
 import sys
-import threading
+import logging
+from logging.handlers import RotatingFileHandler
+import tempfile
 import time
 import tkinter as tk
 
@@ -22,7 +24,7 @@ from PIL import (Image, ImageDraw, ImageFilter, ImageFont,
 # ---------------- 配置 ----------------
 BASE = os.path.dirname(os.path.abspath(__file__))
 if getattr(sys, "frozen", False):
-    # PyInstaller 打包后：exe 目录用于设置持久化（可写），
+    # PyInstaller 打包后：exe 目录仅用于查找旧配置以便迁移，
     # 素材在 _MEIPASS（onefile）或 exe 旁 _internal（onedir），只读。
     APP_DIR = os.path.dirname(sys.executable)
     DATA_DIR = getattr(sys, "_MEIPASS",
@@ -95,11 +97,34 @@ SEM_ALT = {
     "lookdownleft": ["LookDownLeft", "LookDown"],
     "lookdownright":["LookDownRight", "LookDown"],
 }
-SETTINGS_FILE = os.path.join(APP_DIR, "settings.json")
+USER_DATA_DIR = os.path.join(os.environ.get("LOCALAPPDATA") or
+                             os.path.join(os.path.expanduser("~"), ".local", "share"),
+                             "ClippyPet")
+DEFAULT_SETTINGS_FILE = os.path.join(USER_DATA_DIR, "settings.json")
+SETTINGS_FILE = DEFAULT_SETTINGS_FILE
+LEGACY_SETTINGS_FILE = os.path.join(APP_DIR, "settings.json")
+logger = logging.getLogger("clippy_pet")
+
+
+def _configure_logging():
+    if logger.handlers:
+        return
+    try:
+        os.makedirs(USER_DATA_DIR, exist_ok=True)
+        handler = RotatingFileHandler(os.path.join(USER_DATA_DIR, "clippy.log"),
+                                      maxBytes=512 * 1024, backupCount=2,
+                                      encoding="utf-8")
+    except OSError:
+        handler = logging.StreamHandler()
+    handler.setFormatter(logging.Formatter("%(asctime)s %(levelname)s %(message)s"))
+    logger.addHandler(handler)
+    logger.setLevel(logging.WARNING)
 
 MAX_ANIM_MS = 5000            # 非循环动画最长播放时长（超时优雅退出）
 MAX_EXIT_STEPS = 30           # 退出序列最大帧数（防二次循环）
 IDLE_ANIM_SPEED = 1.0         # 待机动画帧时长系数（1.0=官方速度，勿过大否则卡顿）
+FRAME_CACHE_BUDGET = 64 * 1024 * 1024  # RGBA pixel budget; Tk overhead is extra
+HOTKEY_POLL_MS = 15
 MAX_FRAME_CACHE = 200         # 帧缓存 LRU 上限（防内存回涨）
 FULL_ANIM_LIMIT = 30000       # 完整动画（进入/退出/换肤）极长兜底，避免卡死
 
@@ -116,13 +141,51 @@ HOTKEY_ACTIONS = list(DEFAULT_HOTKEYS)   # 顺序即设置列表顺序
 HK_MOD_KEYS = ("Ctrl", "Shift", "Alt")
 
 
+def _validate_settings(data):
+    """Normalize external JSON before any values reach Tk or timers."""
+    if not isinstance(data, dict):
+        return {}
+    out = {}
+    for key in ("pin_on", "dnd_on", "water_enabled", "exercise_enabled", "hotkey_on"):
+        if type(data.get(key)) is bool:
+            out[key] = data[key]
+    for key, choices in (("lang", ("zh", "en")),
+                         ("skin", tuple(s[0] for s in SKINS))):
+        if isinstance(data.get(key), str) and data[key] in choices:
+            out[key] = data[key]
+    zoom = data.get("zoom")
+    if type(zoom) in (int, float) and zoom in ZOOM_STEPS:
+        out["zoom"] = zoom
+    for key in ("water_interval_min", "exercise_interval_min",
+                "pomo_work_min", "pomo_break_min"):
+        if type(data.get(key)) is int and 1 <= data[key] <= 180:
+            out[key] = data[key]
+    hotkeys = data.get("hotkey_map")
+    if isinstance(hotkeys, dict):
+        valid = {}
+        for action, combo in hotkeys.items():
+            if action not in DEFAULT_HOTKEYS or not isinstance(combo, dict):
+                continue
+            mods, key = combo.get("mods"), combo.get("key")
+            if (isinstance(mods, list) and all(isinstance(m, str) and
+                    m in HK_MOD_KEYS for m in mods) and isinstance(key, str)
+                    and ClippyPet._key_vk(key)):
+                valid[action] = {"mods": list(dict.fromkeys(mods)), "key": key}
+        out["hotkey_map"] = valid
+    return out
+
+
 def _load_settings():
-    """读取持久化设置；无文件/损坏时返回空 dict（用默认值）。"""
+    path = SETTINGS_FILE
+    if path == DEFAULT_SETTINGS_FILE and not os.path.exists(path):
+        path = LEGACY_SETTINGS_FILE
     try:
-        with open(SETTINGS_FILE, encoding="utf-8") as f:
-            data = json.load(f)
-            return data if isinstance(data, dict) else {}
-    except Exception:
+        with open(path, encoding="utf-8") as f:
+            return _validate_settings(json.load(f))
+    except FileNotFoundError:
+        return {}
+    except (OSError, ValueError):
+        logger.exception("Cannot load settings: %s", path)
         return {}
 
 # ---------------- 翻译表 ----------------
@@ -219,7 +282,7 @@ TR = {
             "今天也要加油！\n有任何需要，右键随时找我。",
             "屏幕盯久了容易累，\n休息一下，看看窗外吧。",
         ],
-        "about": "Clippy 桌面宠物 v0.2.4\n"
+        "about": "Clippy 桌面宠物 v0.2.5\n"
                  "官方 Clippy 素材逐帧动画\n"
                  "素材来源: smore-inc/clippy.js（MIT）\n"
                  "Python/tkinter + Pillow 打造。",
@@ -318,7 +381,7 @@ TR = {
             "Keep it up today!\nRight-click me anytime you need something.",
             "Staring at the screen too long is tiring.\nTake a break and look away.",
         ],
-        "about": "Clippy Desktop Pet v0.2.4\n"
+        "about": "Clippy Desktop Pet v0.2.5\n"
                  "Official Clippy sprite animations\n"
                  "Sprites: smore-inc/clippy.js (MIT)\n"
                  "Built with Python/tkinter + Pillow.",
@@ -948,6 +1011,7 @@ class ClippyPet:
         self.root.overrideredirect(True)
 
         # 加载持久化设置（在窗口属性、资源加载之前应用）
+        _configure_logging()
         self._s = _load_settings()
         self.lang = self._s.get("lang", "zh")
         self.zoom = self._s.get("zoom", ZOOM)
@@ -1010,6 +1074,7 @@ class ClippyPet:
                         "key": str(v["key"]),
                     }
         self._hk_running = False
+        self._hk_job = None
         self._hk_prev = {}
 
         # 动画状态机
@@ -1021,6 +1086,7 @@ class ClippyPet:
         self._exiting = False
         self._loop = False
         self._on_done = None
+        self._anim_priority = 0
         self._after_anim = None
         self._thumb_cache = {}     # 换肤菜单缩略图缓存（只生成一次）
         self._last_drawn = None    # 最近绘制到 Canvas 的帧 key（防重复重绘）
@@ -1044,6 +1110,8 @@ class ClippyPet:
         if self.dnd_on:
             self._check_fullscreen()
         self.root.protocol("WM_DELETE_WINDOW", self.quit)
+        if SETTINGS_FILE == DEFAULT_SETTINGS_FILE and not os.path.exists(SETTINGS_FILE):
+            self._save_settings()  # one-time migration from the executable/source directory
 
     def _save_settings(self):
         """将当前设置写入 settings.json（临时文件+原子替换，避免写坏）。"""
@@ -1062,13 +1130,25 @@ class ClippyPet:
             "hotkey_on": self.hotkey_on,
             "hotkey_map": self.hotkey_map,
         }
+        tmp = None
         try:
-            tmp = SETTINGS_FILE + ".tmp"
-            with open(tmp, "w", encoding="utf-8") as f:
+            directory = os.path.dirname(os.path.abspath(SETTINGS_FILE))
+            os.makedirs(directory, exist_ok=True)
+            with tempfile.NamedTemporaryFile(mode="w", encoding="utf-8",
+                    dir=directory, prefix="settings-", suffix=".tmp", delete=False) as f:
+                tmp = f.name
                 json.dump(data, f, ensure_ascii=False, indent=2)
             os.replace(tmp, SETTINGS_FILE)
-        except Exception:
-            pass
+            return True
+        except OSError:
+            logger.exception("Cannot save settings: %s", SETTINGS_FILE)
+            return False
+        finally:
+            if tmp and os.path.exists(tmp):
+                try:
+                    os.unlink(tmp)
+                except OSError:
+                    logger.exception("Cannot remove temporary settings: %s", tmp)
 
     def _toggle_pin(self):
         """显示在最前开关：控制 clippy 主窗口置顶。"""
@@ -1088,20 +1168,32 @@ class ClippyPet:
             self.say("%s: %s" % (self.tr("menu_auto"), e), auto_hide_ms=4000)
 
     # ---------- 全局快捷键动画 ----------
+    def _stop_hotkey_poll(self):
+        self._hk_running = False
+        if self._hk_job is not None:
+            self.root.after_cancel(self._hk_job)
+            self._hk_job = None
+        self._hk_prev.clear()
+
     def _start_hotkey_poll(self):
-        """启动后台轮询线程：用 GetAsyncKeyState 观察全局按键，
-        只「观察」不拦截——其他程序照常收到快捷键。"""
-        self._hk_running = True
-        t = threading.Thread(target=self._hk_loop, daemon=True)
-        t.start()
+        """Short, non-blocking polling on the Tk thread; disabled means no timer."""
+        self._stop_hotkey_poll()
+        if self.hotkey_on and not self._quitting:
+            self._hk_running = True
+            self._hk_job = self.root.after(HOTKEY_POLL_MS, self._hk_loop)
 
     def _hk_loop(self):
-        while self._hk_running:
-            time.sleep(0.25)
-            try:
-                self._hk_tick()
-            except Exception:
-                pass
+        self._hk_job = None
+        if not self._hk_running or self._quitting or not self.hotkey_on:
+            return
+        try:
+            self._hk_tick()
+        except Exception:
+            logger.exception("Hotkey polling failed; disabling poll until re-enabled")
+            self._stop_hotkey_poll()
+            return
+        if self._hk_running:
+            self._hk_job = self.root.after(HOTKEY_POLL_MS, self._hk_loop)
 
     def _hk_tick(self):
         if not self.hotkey_on or self._quitting:
@@ -1113,20 +1205,18 @@ class ClippyPet:
             "Shift": bool(user32.GetAsyncKeyState(0x10) & 0x8000),
             "Alt": bool(user32.GetAsyncKeyState(0x12) & 0x8000),
         }
-        for a, combo in self.hotkey_map.items():
+        actions = []
+        for action, combo in self.hotkey_map.items():
             vk = self._key_vk(combo.get("key", ""))
-            if not vk:
-                continue
-            pressed = bool(user32.GetAsyncKeyState(vk) & 0x8000)
-            # 修饰键精确匹配（只允许组合中声明的修饰键按下）
-            if any((m in combo.get("mods", [])) != mods_now[m]
-                   for m in HK_MOD_KEYS):
-                continue
-            prev = self._hk_prev.get(a, False)
-            self._hk_prev[a] = pressed
-            if pressed and not prev:        # 上升沿触发，避免按住连播
-                self.root.after(0, lambda aa=a: self._hk_fire(aa))
-                return
+            pressed = bool(vk and user32.GetAsyncKeyState(vk) & 0x8000)
+            matched = pressed and all(
+                (m in combo.get("mods", [])) == mods_now[m] for m in HK_MOD_KEYS)
+            previous = self._hk_prev.get(action, False)
+            self._hk_prev[action] = matched  # reset even when modifiers differ
+            if matched and not previous:
+                actions.append(action)
+        for action in actions:
+            self._hk_fire(action)  # already on the main thread
 
     @staticmethod
     def _key_vk(key):
@@ -1157,6 +1247,7 @@ class ClippyPet:
 
     def _toggle_hotkey(self):
         self.hotkey_on = self.hotkey_var.get()
+        self._start_hotkey_poll()
         self._save_settings()
         if self.hotkey_on:
             self.say(self.tr("hotkey_on_msg"), auto_hide_ms=3000)
@@ -1190,6 +1281,9 @@ class ClippyPet:
             if self._is_fullscreen():
                 if not self._dnd_active:
                     self._dnd_active = True
+                    self._pause_animation()
+                    if self.bubble is not None:
+                        self.bubble.hide()
                     try:
                         # 全屏免打扰优先于「显示在最前」：
                         # 检测到全屏时先取消置顶再隐藏，避免置顶
@@ -1218,6 +1312,11 @@ class ClippyPet:
             # 覆盖且此后不再重设（_dnd_active 已 False），导致置顶永久
             # 丢失。延迟到重映射完成后重设窗口属性。
             self.root.after(50, self._dnd_apply_attrs)
+            if not self._quitting:
+                if self._seq is not None:
+                    self._step()
+                else:
+                    self._idle_next()
 
     def _dnd_apply_attrs(self):
         try:
@@ -1469,6 +1568,8 @@ class ClippyPet:
         全部数百帧 → 大幅降低内存占用与启动 IO。
         缩放/换肤后调用（self.size / self.frames_dir 已更新）。"""
         self._cache = collections.OrderedDict()
+        frame_bytes = max(1, self.size[0] * self.size[1] * 4)
+        self._cache_limit = max(1, min(MAX_FRAME_CACHE, FRAME_CACHE_BUDGET // frame_bytes))
         self._last_drawn = None   # 缓存已重建（缩放/换肤），强制下一帧重绘
         # 空帧占位（官方 images=[] 时显示空白）
         blank = Image.new("RGBA", self.size, (0, 0, 0, 0))
@@ -1476,31 +1577,42 @@ class ClippyPet:
 
     def _photo(self, key):
         """惰性获取帧图：未缓存则从磁盘加载并缩放后缓存。
-        LRU 上限：缓存超过 MAX_FRAME_CACHE 时淘汰最久未用的帧，
-        防止长时间使用后内存回涨。"""
+        LRU 同时受 64 MiB 像素预算和 MAX_FRAME_CACHE 限制；
+        放大图片时自动降低帧数，Tk 元数据和临时图片不计入预算。"""
         im = self._cache.get(key)
         if im is not None:
             self._cache.move_to_end(key)   # 标记最近使用
             return im
         try:
             p = os.path.join(self.frames_dir, key + ".png")
-            img = Image.open(p).convert("RGBA")
+            with Image.open(p) as source:
+                img = source.convert("RGBA")
             im = ImageTk.PhotoImage(self._fix_edges(img))
-        except Exception:
+        except (OSError, ValueError):
+            logger.exception("Cannot load animation frame: %s", p)
             im = self._blank_img
         self._cache[key] = im
-        if len(self._cache) > MAX_FRAME_CACHE:
+        if len(self._cache) > self._cache_limit:
             self._cache.popitem(last=False)   # 淘汰最久未用
         return im
 
     # ---------- 动画引擎（官方 Animator branching 逻辑） ----------
-    def play(self, action, loop=False, on_done=None, speed=1.0, full=False):
+    def _pause_animation(self):
+        if self._after_anim is not None:
+            self.root.after_cancel(self._after_anim)
+            self._after_anim = None
+
+    def play(self, action, loop=False, on_done=None, speed=1.0, full=False, priority=0):
         """action 为官方动画名；loop=True 无回调时循环；on_done 播完后回调。
         完整支持官方 branching（随机分支跳转）与 exitBranch。
         speed>1 放慢帧时长；full=True 表示完整动画（进入/退出/换肤），
         豁免超时保险截断（ATCH 极长兜底仍保留）。"""
+        if (priority < self._anim_priority or
+                (self._quitting and priority < 20)):
+            return False
         if action not in self.animations:
-            return
+            return False
+        self._anim_priority = priority
         if self._after_anim:
             try:
                 self.root.after_cancel(self._after_anim)
@@ -1521,18 +1633,19 @@ class ClippyPet:
         self._loop = loop
         self._on_done = on_done
         self._step()
+        return True
 
-    def play_semantic(self, name, loop=False, on_done=None, full=False):
+    def play_semantic(self, name, loop=False, on_done=None, full=False, priority=0):
         """按语义名播放（见 ACT/SEM_ALT 皮肤自适应映射）。
         full=True 表示完整动画（进入/退出/换肤），豁免超时保险截断。"""
         if name in self.animations:
-            self.play(name, loop=loop, on_done=on_done, full=full)
+            return self.play(name, loop=loop, on_done=on_done, full=full, priority=priority)
         else:
-            self.play(self._a(name), loop=loop, on_done=on_done, full=full)
+            return self.play(self._a(name), loop=loop, on_done=on_done, full=full, priority=priority)
 
     def _a(self, sem):
         """语义 -> 皮肤解析后的动画名；缺失回退到待机动画。"""
-        return self.act.get(sem, self._idle_anim)
+        return self.act.get(sem) or self._idle_anim
 
     def _is_idle(self):
         """官方 _isIdleAnimation：当前动画名以 Idle 开头。"""
@@ -1562,6 +1675,7 @@ class ClippyPet:
             except Exception:
                 pass
             self._after_anim = None
+        self._anim_priority = 0
         if self._on_done:
             cb = self._on_done
             self._on_done = None
@@ -1603,6 +1717,8 @@ class ClippyPet:
             except Exception:
                 pass
             self._after_anim = None
+        if self._dnd_active and not self._quitting:
+            return  # keep sequence state, but perform no disk IO or rendering
         self._steps += 1
         if self._maybe_exit():
             return
@@ -1628,20 +1744,11 @@ class ClippyPet:
             self._last_drawn = key
         self._after_anim = self.root.after(delay, self._step)
         if changed and at_last:
-            if self._on_done:
-                cb = self._on_done
-                self._on_done = None
-                cb()
-            elif self._loop:
-                # 循环重启：重置帧索引后由「已调度的 after」自然推进到第 0 帧。
-                # 绝不能在此递归 _step()——会额外调度一个 after 定时器，
-                # 多个定时器同时排队导致动画加速（帧间隔变短、越跑越快）。
+            if self._loop and self._on_done is None:
                 self._ai = 0
                 self._cur = None
-                return
             else:
-                # 非循环动画自然结束且无回调 → 回待机
-                self._idle_next()
+                self._finish_anim()
 
     def _idle_next(self):
         """官方 _getIdleAnimation 1:1：从该皮肤全部 Idle 动画纯随机选一个播放，
@@ -1693,8 +1800,10 @@ class ClippyPet:
     # ---------- 提醒 ----------
     def _reschedule_all(self, first_run=False):
         delay = FIRST_DELAY_S * 1000 if first_run else 0
-        self._schedule_water(self.water_interval + delay)
-        self._schedule_exercise(self.exercise_interval + delay)
+        if self.water_enabled:
+            self._schedule_water(self.water_interval + delay)
+        if self.exercise_enabled:
+            self._schedule_exercise(self.exercise_interval + delay)
 
     def _schedule_water(self, ms):
         if self.water_job:
@@ -1714,6 +1823,9 @@ class ClippyPet:
                            on_done=self._idle_next)
 
     def _fire_water(self):
+        self.water_job = None
+        if not self.water_enabled or self._quitting:
+            return
         if self._dnd_active:      # 全屏免打扰：跳过本轮，顺延到下一周期
             self._schedule_water(self.water_interval)
             return
@@ -1726,6 +1838,9 @@ class ClippyPet:
         self._schedule_water(self.water_interval)
 
     def _fire_exercise(self):
+        self.exercise_job = None
+        if not self.exercise_enabled or self._quitting:
+            return
         if self._dnd_active:      # 全屏免打扰：跳过本轮，顺延到下一周期
             self._schedule_exercise(self.exercise_interval)
             return
@@ -1868,6 +1983,8 @@ class ClippyPet:
 
     # ---------- 气泡 ----------
     def say(self, text, buttons=None, auto_hide_ms=15000):
+        if self._dnd_active or self._quitting:
+            return
         if self.bubble is not None:
             try:
                 self.bubble.hide()
@@ -1896,7 +2013,7 @@ class ClippyPet:
             self.say(self.tr("snooze_msg", n=SNOOZE_MIN), auto_hide_ms=4000)
             self._schedule_water(SNOOZE_MIN * 60 * 1000)
         elif key == "water_off":
-            self.water_enabled = False
+            self._set_reminder_enabled("water", False)
             self.play(self._a("sleep"),
                       on_done=self._idle_next)
             self.say(self.tr("water_off_msg"), auto_hide_ms=5000)
@@ -1909,7 +2026,7 @@ class ClippyPet:
             self.say(self.tr("ex_snooze_msg", n=SNOOZE_MIN), auto_hide_ms=4000)
             self._schedule_exercise(SNOOZE_MIN * 60 * 1000)
         elif key == "ex_off":
-            self.exercise_enabled = False
+            self._set_reminder_enabled("exercise", False)
             self.play(self._a("sleep"),
                       on_done=self._idle_next)
             self.say(self.tr("ex_off_msg"), auto_hide_ms=5000)
@@ -2051,13 +2168,14 @@ class ClippyPet:
     def _set_skin(self, sid):
         """切换皮肤（带过渡动画）：旧皮肤播再见 → 新皮肤播打招呼。
         动画期间防重复触发。"""
-        if sid == self.skin or self._skin_switching:
+        if (sid not in dict(SKINS) or sid == self.skin or
+                self._skin_switching or self._quitting):
             return
         self._skin_switching = True
         self._pending_skin = sid
         # 旧皮肤播放「再见」动作，播完再切换
         self.play_semantic("goodbye", on_done=self._do_switch_skin,
-                          full=True)
+                          full=True, priority=10)
 
     def _do_switch_skin(self):
         """再见动画播完：加载新皮肤、重建窗口与菜单，播放「打招呼」。"""
@@ -2066,18 +2184,36 @@ class ClippyPet:
         self.root.update_idletasks()
         cx = self.root.winfo_rootx() + self.root.winfo_width() // 2
         cy = self.root.winfo_rooty() + self.root.winfo_height() // 2
+        asset_fields = ("skin", "animations", "fw", "fh", "size", "frames_dir",
+                        "_idle_anims", "_idle_anim", "act", "_cache",
+                        "_cache_limit", "_last_drawn", "_blank_img")
+        previous = {name: getattr(self, name) for name in asset_fields}
         self.skin = sid
-        self._load_assets()
+        try:
+            self._load_assets()
+        except (OSError, ValueError, KeyError, TypeError, StopIteration):
+            logger.exception("Cannot switch skin: %s", sid)
+            for name, value in previous.items():
+                setattr(self, name, value)
+            self._skin_switching = False
+            self._anim_priority = 0
+            self._idle_next()
+            self.say("无法加载皮肤，请检查素材文件。" if self.lang == "zh"
+                     else "Cannot load skin. Please check its asset files.")
+            return
         self._build_menu()          # 重建菜单：表演动作按新皮肤过滤、换肤缩略图刷新
         w, h = self.size
         self.canvas.config(width=w, height=h)
         self.root.geometry(f"{w}x{h}+{cx - w // 2}+{cy - h // 2}")
         # 新皮肤播放「打招呼」动作后自然回待机
-        self.play_semantic("greet", on_done=self._idle_next, full=True)
+        self.play_semantic("greet", on_done=self._finish_skin_switch, full=True, priority=10)
         self._save_settings()
         name = dict(SKINS).get(sid, sid)
         self.say(self.tr("skin_switched", skin=name), auto_hide_ms=3000)
+
+    def _finish_skin_switch(self):
         self._skin_switching = False
+        self._idle_next()
 
     def _popup_menu(self, event):
         self.water_var.set(self.water_enabled)
@@ -2088,19 +2224,33 @@ class ClippyPet:
         self.skin_var.set(self.skin)
         self.menu.tk_popup(event.x_root, event.y_root)
 
-    def _toggle_water(self):
-        self.water_enabled = self.water_var.get()
-        if self.water_enabled:
-            self._schedule_water(self.water_interval)
-            self.say(self.tr("water_on_msg"), auto_hide_ms=3000)
+    def _set_reminder_enabled(self, kind, enabled):
+        enabled = bool(enabled)
+        if kind == "water":
+            self.water_enabled = enabled
+            if self.water_job:
+                self.root.after_cancel(self.water_job)
+                self.water_job = None
+            if enabled:
+                self._schedule_water(self.water_interval)
+        else:
+            self.exercise_enabled = enabled
+            if self.exercise_job:
+                self.root.after_cancel(self.exercise_job)
+                self.exercise_job = None
+            if enabled:
+                self._schedule_exercise(self.exercise_interval)
         self._save_settings()
 
+    def _toggle_water(self):
+        self._set_reminder_enabled("water", self.water_var.get())
+        if self.water_enabled:
+            self.say(self.tr("water_on_msg"), auto_hide_ms=3000)
+
     def _toggle_exercise(self):
-        self.exercise_enabled = self.ex_var.get()
+        self._set_reminder_enabled("exercise", self.ex_var.get())
         if self.exercise_enabled:
-            self._schedule_exercise(self.exercise_interval)
             self.say(self.tr("ex_on_msg"), auto_hide_ms=3000)
-        self._save_settings()
 
     def _greet(self):
         self.play(self._a("greet"),
@@ -2116,7 +2266,9 @@ class ClippyPet:
         if self._quitting:
             return
         self._quitting = True
-        self._hk_running = False   # 停止全局按键轮询线程
+        self._stop_hotkey_poll()
+        self._skin_switching = False
+        self._pending_skin = None
         if self.bubble is not None:
             try:
                 self.bubble.hide()
@@ -2131,9 +2283,14 @@ class ClippyPet:
                     self.root.after_cancel(job)
                 except Exception:
                     pass
-        self.play_semantic("goodbye", on_done=self._do_exit, full=True)
+        if self._dnd_active:
+            self._pause_animation()
+            self._do_exit()
+        else:
+            self.play_semantic("goodbye", on_done=self._do_exit, full=True, priority=20)
 
     def _do_exit(self):
+        self._stop_hotkey_poll()
         try:
             self.root.destroy()
         except Exception:
