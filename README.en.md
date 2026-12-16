@@ -58,7 +58,7 @@ This project uses **DeepSeekV4-Flash-0731** for vibe coding.
 ## 🚀 Run
 
 ### Option 1: Run the exe (recommended)
-Build output is the single file `dist/ClippyPet-v0.2.5.exe` (onefile) — double-click to run. **No Python needed**; the single file runs directly.
+Build output is the single file `dist/ClippyPet-v0.2.6.exe` (onefile) — double-click to run. **No Python needed**; the single file runs directly.
 
 ### Option 2: Run from source
 ```bash
@@ -78,9 +78,9 @@ Water/exercise reminders (toggle + settings), Pomodoro (start/stop/settings), pe
 ## 🛠 Build the exe
 
 ```bash
-python -m PyInstaller --noconfirm --clean ClippyPet-v0.2.5.spec
+python -m PyInstaller --noconfirm --clean ClippyPet-v0.2.6.spec
 ```
-- Output: `dist/ClippyPet-v0.2.5.exe` (onefile, bundles all skin assets)
+- Output: `dist/ClippyPet-v0.2.6.exe` (onefile, bundles all skin assets)
 - Generate icon: `python make_icon.py` (creates `clippy.ico` from Clippy's first frame)
 - Settings and rotating error logs live in `%LOCALAPPDATA%\ClippyPet\`. On first launch, legacy settings beside the exe/source are migrated; the old file is retained.
 
@@ -93,19 +93,19 @@ clippy-pet/
 │   ├── <skin>/        # 10 skins: frames/*.png sprite frames + animations.json
 │   └── dl/skins/<skin>/     # Original official assets (agent.js + map.png)
 ├── extract_skins.py         # Skin extraction script (rebuilds assets/<skin>/ from raw assets)
-├── ClippyPet-v0.2.5.spec   # PyInstaller build config
+├── ClippyPet-v0.2.6.spec   # PyInstaller build config
 ├── make_icon.py             # exe icon generator
 ├── launch.py                # Background launcher (Task Scheduler based, survives terminal cleanup)
 ├── run_clippy-pet.bat       # No-console startup script (via Task Scheduler)
-└── Test scripts: smoke_test.py, hotkey_test.py, pomo_anim_test.py,
-    skin_switch_test.py, skin_menu_test.py, dnd_pin_test.py, dnd_zorder_test.py,
-    chrome_f11_test.py, idle_anim_test.py, reminder_settings_test.py,
-    quit_test.py, frozen_test.py (packaged-path verification)
+└── tests/
+    ├── test_optimizations.py  # Desktop-free regression tests (unittest, 23 cases)
+    ├── smoke_test.py          # Desktop smoke test (assets/animation FSM/reminders/Pomodoro)
+    └── *_test.py              # Other Windows/Tk desktop tests (hotkey, dnd, skin switch, frozen, ...)
 ```
 
 ## ⚙️ Configuration
 
-All settings are saved to `%LOCALAPPDATA%\ClippyPet\settings.json` automatically when changed via menus or reminder bubbles (language, skin, zoom, pin, DND, autostart, hotkey toggle, reminder intervals, Pomodoro durations, etc.). You may also edit the file directly (quit the app first).
+All settings are saved to `settings.json` **next to the program** automatically when changed via menus or reminder bubbles (next to the exe for packaged builds, next to the script for source runs; language, skin, zoom, pin, DND, hotkey toggle, notification sounds, reminder intervals, Pomodoro durations, etc.). You may also edit the file directly (quit the app first). Settings from older versions stored in `%LOCALAPPDATA%\ClippyPet\settings.json` are migrated automatically on first launch; logs still go to `clippy.log` in that directory.
 
 ## 📦 Asset Source
 
@@ -124,4 +124,4 @@ Run deterministic tests without a desktop:
 python -m unittest discover -s tests -v
 ```
 
-Run the existing `*_test.py` Windows/Tk desktop scripts as separate processes.
+Run the `*_test.py` Windows/Tk desktop scripts under `tests/` as separate processes (e.g. `python tests\smoke_test.py`).

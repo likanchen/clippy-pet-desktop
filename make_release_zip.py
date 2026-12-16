@@ -5,7 +5,7 @@ from pathlib import Path
 import zipfile
 
 BASE = Path(__file__).resolve().parent
-NAME = "ClippyPet-v0.2.5"
+NAME = "ClippyPet-v0.2.6"
 
 
 def main():

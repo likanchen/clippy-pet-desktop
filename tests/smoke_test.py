@@ -2,6 +2,9 @@
 """冒烟测试 v5：验证官方素材加载、动画状态机、提醒、番茄钟。"""
 import os
 import tempfile
+import sys
+
+sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 import clippy_pet as cp
 
 # 重定向设置文件到临时路径，避免测试污染真实用户设置

@@ -3,6 +3,9 @@
 import os
 import tempfile
 
+import sys
+
+sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 import clippy_pet as cp
 
 cp.SETTINGS_FILE = os.path.join(tempfile.mkdtemp(), "hk.json")

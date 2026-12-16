@@ -1,6 +1,7 @@
 """Deterministic regression checks; no desktop, keyboard injection or user settings."""
 import ctypes
 import json
+import os
 from pathlib import Path
 import sys
 import tempfile
@@ -55,6 +56,8 @@ def pet():
     x._hk_prev = {}
     x.hotkey_on = False
     x.hotkey_map = cp.DEFAULT_HOTKEYS
+    x.sound_on = True
+    x.sound_choice = cp.SOUND_DEFAULT
     x.bubble = None
     x.water_job = x.exercise_job = x.pomo_job = x._dnd_job = None
     x.water_enabled = x.exercise_enabled = True
@@ -144,6 +147,11 @@ class OptimizationTests(unittest.TestCase):
                 self.assertEqual(cp._load_settings()["lang"], "zh")
                 self.assertTrue(Path(old).exists())
 
+    def test_settings_file_is_portable_next_to_app(self):
+        self.assertEqual(cp.SETTINGS_FILE, os.path.join(cp.APP_DIR, "settings.json"))
+        self.assertEqual(cp.LEGACY_SETTINGS_FILE, cp.DEFAULT_SETTINGS_FILE)
+        self.assertNotEqual(cp.SETTINGS_FILE, cp.DEFAULT_SETTINGS_FILE)
+
     def test_failed_atomic_save_keeps_original_and_logs(self):
         with tempfile.TemporaryDirectory() as tmp, patch.object(cp,"SETTINGS_FILE",str(Path(tmp)/"settings.json")):
             Path(cp.SETTINGS_FILE).write_text('{"lang":"en"}')
@@ -222,7 +230,7 @@ class OptimizationTests(unittest.TestCase):
                 self.assertNotIn("dl",Path(dst).parts)
             raise BuildComplete()
         with self.assertRaises(BuildComplete):
-            exec(compile((base/"ClippyPet-v0.2.5.spec").read_text(encoding="utf-8"),"spec","exec"),
+            exec(compile((base/"ClippyPet-v0.2.6.spec").read_text(encoding="utf-8"),"spec","exec"),
                  {"SPECPATH":str(base),"Analysis":capture})
         for skin,_ in cp.SKINS:
             root=base/"assets"/skin
@@ -231,6 +239,169 @@ class OptimizationTests(unittest.TestCase):
                 for frame in animation["frames"]:
                     if frame["f"]:
                         self.assertTrue((root/"frames"/(frame["f"]+".png")).is_file())
+
+    def test_single_frame_exit_branching_animation_does_not_crash(self):
+        # 回归：useExitBranching=True 的单帧动画（peedy/GetAttentionReturn 即如此）
+        # 曾使 _step 的末帧哨兵守卫把 _cur 留在 None，f["d"] 抛
+        # TypeError: 'NoneType' object is not subscriptable。
+        x = pet()
+        x.animations["Solo"] = {"useExitBranching": True,
+                                "frames": [{"f": "f_0_0", "d": 80}]}
+        try:
+            ok = x.play("Solo")
+        except TypeError as exc:
+            self.fail(f"single-frame useExit animation crashed: {exc}")
+        self.assertTrue(ok)
+        self.assertIsNotNone(x._cur)
+
+    def test_bubble_button_hides_before_firing_action(self):
+        # 回归：_on_click 曾先 on_action 后 hide()。on_action 内 say()（如 water_done）
+        # 会先创建新气泡赋给 pet.bubble，随后旧气泡 hide() -> hide_cb() 无条件把
+        # pet.bubble 置回 None，新气泡成孤儿（后续 say 不再隐藏它 → 叠屏）。
+        # 正确顺序：先 hide 再触发回调。
+        order = []
+        fake = types.SimpleNamespace()
+        fake._buttons = [((0, 0, 10, 10), "water_done")]
+        fake._close_rect = (100, 100, 110, 110)
+        fake._in_rect = lambda px, py, r: r[0] <= px <= r[2] and r[1] <= py <= r[3]
+        fake.on_action = lambda key: order.append("action")
+        fake.hide = lambda: order.append("hide")
+        cp.SpeechBubble._on_click(fake, types.SimpleNamespace(x=5, y=5))
+        self.assertEqual(order, ["hide", "action"])
+
+    def test_rect_covers_monitor_helper(self):
+        # 全屏几何判定的纯函数回归（窗口矩形 vs 显示器整屏区域）
+        x = pet()
+        self.assertTrue(x._rect_covers_monitor(0, 0, 1920, 1080, 0, 0, 1920, 1080))
+        # 不可见边框外扩在容差内 → 仍算覆盖
+        self.assertTrue(x._rect_covers_monitor(-7, -7, 1927, 1087, 0, 0, 1920, 1080))
+        # 高度差一个任务栏（48px）→ 不算覆盖（任务栏可见时的最大化窗口）
+        self.assertFalse(x._rect_covers_monitor(0, 0, 1920, 1032, 0, 0, 1920, 1080))
+        # 位置不从显示器左上角开始 → 不算覆盖
+        self.assertFalse(x._rect_covers_monitor(10, 10, 1930, 1090, 0, 0, 1920, 1080))
+        # 普通小窗 → 不算覆盖
+        self.assertFalse(x._rect_covers_monitor(100, 100, 500, 400, 0, 0, 1920, 1080))
+
+    @unittest.skipUnless(sys.platform == "win32", "Windows-only")
+    def test_hwnd_pid_identifies_own_window(self):
+        # 回归：旧实现拿 winfo_id()（Tk 内部 ID，实测 0xe1536）当 HWND 与
+        # GetForegroundWindow() 比较，永远不相等 →「前台是 clippy」分支成
+        # 死代码，置顶点开宠物后全屏应用被漏判。修复按「窗口所属进程==
+        # 自身 PID」识别本进程窗口（宠物/气泡/设置窗一并覆盖）。
+        import tkinter as tk
+        x = pet()
+        root = tk.Tk()
+        root.withdraw()
+        try:
+            root.update()
+            hwnd = int(root.wm_frame(), 0)  # Windows 下 wm_frame 返回真实 HWND
+            self.assertGreater(hwnd, 0)
+            self.assertEqual(x._hwnd_pid(hwnd),
+                             ctypes.windll.kernel32.GetCurrentProcessId())
+            # 无效句柄 → 0，不会误判为本进程窗口
+            self.assertEqual(x._hwnd_pid(0), 0)
+        finally:
+            root.destroy()
+
+    def test_sound_settings_validate_and_persist(self):
+        # sound_on 必须是真 bool；sound_choice 必须在 SOUND_KEYS 内
+        self.assertEqual(cp._validate_settings(
+            {"sound_on": "yes", "sound_choice": "nope"}), {})
+        good = {"sound_on": True, "sound_choice": "ding"}
+        self.assertEqual(cp._validate_settings(good), good)
+        # 存取回环：_save_settings 写入、_load_settings 校验读回
+        with tempfile.TemporaryDirectory() as tmp, patch.object(
+                cp, "SETTINGS_FILE", str(Path(tmp) / "settings.json")):
+            x = pet()
+            x.sound_on = False
+            x.sound_choice = "chime"
+            self.assertTrue(x._save_settings())
+            back = cp._load_settings()
+            self.assertIs(back["sound_on"], False)
+            self.assertEqual(back["sound_choice"], "chime")
+
+    def test_sound_wav_synthesis(self):
+        # 合成 WAV：文件存在、格式正确、时长≈乐谱总长；未知键→None；二次命中缓存
+        import wave
+        orig = cp.USER_DATA_DIR
+        try:
+            with tempfile.TemporaryDirectory() as tmp:
+                cp.USER_DATA_DIR = tmp
+                path = cp._ensure_sound_wav("ding")
+                self.assertTrue(path and Path(path).is_file())
+                with wave.open(path) as w:
+                    self.assertEqual(w.getnchannels(), 1)
+                    self.assertEqual(w.getsampwidth(), 2)
+                    self.assertAlmostEqual(
+                        w.getnframes() / w.getframerate(), 0.30, delta=0.02)
+                self.assertIsNone(cp._ensure_sound_wav("nope"))
+                self.assertEqual(cp._ensure_sound_wav("ding"), path)
+        finally:
+            cp.USER_DATA_DIR = orig
+
+    def test_drag_moves_bubble_with_pet(self):
+        # 回归：拖动本体时气泡应同步平移（旧实现只动 root，气泡留在原地）
+        import re
+        x = pet()
+        moves = []
+
+        class FakeRoot:
+            def __init__(self):
+                self.x = self.y = 500
+            def winfo_rootx(self):
+                return self.x
+            def winfo_rooty(self):
+                return self.y
+            def geometry(self, s):
+                moves.append(("root", s))
+                m = re.match(r"\+(-?\d+)\+(-?\d+)$", s)
+                self.x, self.y = int(m.group(1)), int(m.group(2))
+
+        class FakeBubble:
+            def __init__(self):
+                self.x, self.y = 600, 400
+            def winfo_exists(self):
+                return True
+            def winfo_rootx(self):
+                return self.x
+            def winfo_rooty(self):
+                return self.y
+            def geometry(self, s):
+                moves.append(("bubble", s))
+                m = re.match(r"\+(-?\d+)\+(-?\d+)$", s)
+                self.x, self.y = int(m.group(1)), int(m.group(2))
+
+        x.root = FakeRoot()
+        x.bubble = FakeBubble()
+        x._drag = (10, 10)
+        # 本体 (500,500)→(510,520)：位移 (+10,+20)；气泡 (600,400)→(610,420)
+        x._drag_move(types.SimpleNamespace(x_root=520, y_root=530))
+        self.assertEqual(moves, [("root", "+510+520"), ("bubble", "+610+420")])
+
+    def test_drag_survives_destroyed_bubble(self):
+        # 气泡在拖动中恰好销毁 → 不动它、不崩溃
+        x = pet()
+
+        class FakeRoot:
+            def winfo_rootx(self):
+                return 500
+            def winfo_rooty(self):
+                return 500
+            def geometry(self, s):
+                pass
+
+        class DeadBubble:
+            def winfo_exists(self):
+                return False
+            def geometry(self, s):
+                raise AssertionError("dead bubble must not move")
+
+        dead = DeadBubble()
+        x.root = FakeRoot()
+        x.bubble = dead
+        x._drag = (0, 0)
+        x._drag_move(types.SimpleNamespace(x_root=501, y_root=501))
+        self.assertIs(x.bubble, dead)
 
 
 if __name__ == "__main__":

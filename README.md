@@ -58,7 +58,7 @@
 ## 🚀 运行
 
 ### 方式一：直接运行 exe（推荐）
-打包产物为 `dist/ClippyPet-v0.2.5.exe`（onefile 单文件），双击即可，**无需安装 Python**；单文件可直接运行。
+打包产物为 `dist/ClippyPet-v0.2.6.exe`（onefile 单文件），双击即可，**无需安装 Python**；单文件可直接运行。
 
 ### 方式二：源码运行
 ```bash
@@ -78,9 +78,9 @@ python clippy_pet.py
 ## 🛠 打包成 exe
 
 ```bash
-python -m PyInstaller --noconfirm --clean ClippyPet-v0.2.5.spec
+python -m PyInstaller --noconfirm --clean ClippyPet-v0.2.6.spec
 ```
-- 产物：`dist/ClippyPet-v0.2.5.exe`（onefile，内嵌全部皮肤素材）
+- 产物：`dist/ClippyPet-v0.2.6.exe`（onefile，内嵌全部皮肤素材）
 - 生成图标：`python make_icon.py`（从 Clippy 第一帧生成 `clippy.ico`）
 - 配置和轮转错误日志保存到 `%LOCALAPPDATA%\ClippyPet\`；首次启动会读取并迁移 exe / 源码目录中的旧 `settings.json`，旧文件保留。
 
@@ -93,19 +93,19 @@ clippy-pet/
 │   ├── <皮肤>/        # 10 款皮肤：frames/*.png 精灵帧 + animations.json
 │   └── dl/skins/<皮肤>/     # 原始官方素材（agent.js + map.png）
 ├── extract_skins.py         # 皮肤素材提取脚本（从原始素材重建 assets/<皮肤>/）
-├── ClippyPet-v0.2.5.spec   # PyInstaller 打包配置
+├── ClippyPet-v0.2.6.spec   # PyInstaller 打包配置
 ├── make_icon.py             # exe 图标生成脚本
 ├── launch.py                # 后台启动器（计划任务方式，避免被终端清理）
 ├── run_clippy-pet.bat        # 无控制台启动脚本（经计划任务）
-└── 测试脚本: smoke_test.py（冒烟）、hotkey_test.py、pomo_anim_test.py、
-    skin_switch_test.py、skin_menu_test.py、dnd_pin_test.py、dnd_zorder_test.py、
-    chrome_f11_test.py、idle_anim_test.py、reminder_settings_test.py、
-    quit_test.py、frozen_test.py（打包路径验证）
+└── tests/
+    ├── test_optimizations.py  # 无桌面回归测试（unittest，23 项）
+    ├── smoke_test.py          # 桌面冒烟测试（素材/动画状态机/提醒/番茄钟）
+    └── *_test.py              # 其余 Windows/Tk 桌面测试（hotkey、dnd、换肤、frozen 等）
 ```
 
 ## ⚙️ 配置
 
-所有设置通过菜单或提醒气泡修改后自动保存到 `%LOCALAPPDATA%\ClippyPet\settings.json`（语言、皮肤、缩放、置顶、免打扰、自启、快捷键开关、提醒间隔、番茄钟时长等）。也可直接编辑该文件（需先退出程序）。
+所有设置通过菜单或提醒气泡修改后自动保存到**程序所在目录的 `settings.json`**（打包版为 exe 旁，源码运行为脚本旁；含语言、皮肤、缩放、置顶、免打扰、快捷键开关、提示声音、提醒间隔、番茄钟时长等）。也可直接编辑该文件（需先退出程序）。旧版本存放在 `%LOCALAPPDATA%\ClippyPet\settings.json` 的设置会在首次启动时自动迁移；日志仍写入该目录的 `clippy.log`。
 
 ## 📦 素材来源
 
@@ -127,4 +127,4 @@ clippy-pet/
 python -m unittest discover -s tests -v
 ```
 
-原有 `*_test.py` 是 Windows/Tk 桌面测试，需逐个作为独立进程运行。
+`tests/` 下的 `*_test.py` 是 Windows/Tk 桌面测试，需逐个作为独立进程运行（如 `python tests\smoke_test.py`）。

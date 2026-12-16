@@ -1,6 +1,6 @@
 # -*- coding: utf-8 -*-
 """
-Clippy 桌面宠物 v0.2.5 —— 官方 Clippy 素材逐帧动画 + 换肤/提醒/番茄钟/快捷键
+Clippy 桌面宠物 v0.2.6 —— 官方 Clippy 素材逐帧动画 + 换肤/提醒/番茄钟/快捷键
 素材: smore-inc/clippy.js 官方 Clippy agent (map.png 精灵表 + agent.js 动画定义)
 功能: 喝水提醒 / 锻炼提醒 / 番茄钟 / 交互动作 / 拖动 / 右键菜单 / 中英文切换。
 运行: python clippy_pet.py    （依赖 Pillow：pip install Pillow）
@@ -100,9 +100,11 @@ SEM_ALT = {
 USER_DATA_DIR = os.path.join(os.environ.get("LOCALAPPDATA") or
                              os.path.join(os.path.expanduser("~"), ".local", "share"),
                              "ClippyPet")
+# 设置随程序走：settings.json 与 exe（打包版）/脚本（源码版）同目录；
+# 旧用户数据目录仅作为首次运行的迁移兜底
+SETTINGS_FILE = os.path.join(APP_DIR, "settings.json")
 DEFAULT_SETTINGS_FILE = os.path.join(USER_DATA_DIR, "settings.json")
-SETTINGS_FILE = DEFAULT_SETTINGS_FILE
-LEGACY_SETTINGS_FILE = os.path.join(APP_DIR, "settings.json")
+LEGACY_SETTINGS_FILE = DEFAULT_SETTINGS_FILE
 logger = logging.getLogger("clippy_pet")
 
 
@@ -140,17 +142,32 @@ DEFAULT_HOTKEYS = {
 HOTKEY_ACTIONS = list(DEFAULT_HOTKEYS)   # 顺序即设置列表顺序
 HK_MOD_KEYS = ("Ctrl", "Shift", "Alt")
 
+# ---------------- 提示声音 ----------------
+SOUND_BELL = "bell"            # 系统提示音（root.bell，无需文件）
+# 合成提示音：[(频率Hz, 时长s)]，频率 0 = 静音间隔；22050Hz 16bit 单声道 WAV
+SOUND_TONES = {
+    "ding":  [(880.0, 0.30)],
+    "chime": [(880.0, 0.22), (1174.7, 0.32)],
+    "dong":  [(392.0, 0.42)],
+    "pop":   [(660.0, 0.09)],
+    "alert": [(880.0, 0.10), (0.0, 0.07), (880.0, 0.10), (0.0, 0.07), (880.0, 0.10)],
+}
+SOUND_KEYS = (SOUND_BELL,) + tuple(SOUND_TONES)   # 顺序即菜单顺序
+SOUND_DEFAULT = SOUND_BELL
+
 
 def _validate_settings(data):
     """Normalize external JSON before any values reach Tk or timers."""
     if not isinstance(data, dict):
         return {}
     out = {}
-    for key in ("pin_on", "dnd_on", "water_enabled", "exercise_enabled", "hotkey_on"):
+    for key in ("pin_on", "dnd_on", "water_enabled", "exercise_enabled",
+                "hotkey_on", "sound_on"):
         if type(data.get(key)) is bool:
             out[key] = data[key]
     for key, choices in (("lang", ("zh", "en")),
-                         ("skin", tuple(s[0] for s in SKINS))):
+                         ("skin", tuple(s[0] for s in SKINS)),
+                         ("sound_choice", SOUND_KEYS)):
         if isinstance(data.get(key), str) and data[key] in choices:
             out[key] = data[key]
     zoom = data.get("zoom")
@@ -177,8 +194,8 @@ def _validate_settings(data):
 
 def _load_settings():
     path = SETTINGS_FILE
-    if path == DEFAULT_SETTINGS_FILE and not os.path.exists(path):
-        path = LEGACY_SETTINGS_FILE
+    if not os.path.exists(path) and os.path.exists(LEGACY_SETTINGS_FILE):
+        path = LEGACY_SETTINGS_FILE   # 首次运行：迁移旧用户数据目录的设置
     try:
         with open(path, encoding="utf-8") as f:
             return _validate_settings(json.load(f))
@@ -187,6 +204,40 @@ def _load_settings():
     except (OSError, ValueError):
         logger.exception("Cannot load settings: %s", path)
         return {}
+
+# 按需合成提示音 WAV（USER_DATA_DIR/sounds/ 下只生成一次并缓存）；失败返回 None
+def _ensure_sound_wav(key):
+    if key not in SOUND_TONES:
+        return None
+    try:
+        path = os.path.join(USER_DATA_DIR, "sounds", key + ".wav")
+        if os.path.exists(path):
+            return path
+        import math
+        import struct
+        import wave
+        rate = 22050
+        frames = bytearray()
+        for freq, dur in SOUND_TONES[key]:
+            for i in range(int(round(rate * dur))):
+                t = i / rate
+                if freq <= 0.0:
+                    s = 0.0                     # 静音间隔
+                else:
+                    # 指数衰减包络 × 正弦（起点为 0，无爆音）
+                    s = 0.6 * math.exp(-4.0 * t / dur) \
+                        * math.sin(2 * math.pi * freq * t)
+                frames += struct.pack("<h", int(max(-1.0, min(1.0, s)) * 32767))
+        os.makedirs(os.path.dirname(path), exist_ok=True)
+        with wave.open(path, "wb") as w:
+            w.setnchannels(1)
+            w.setsampwidth(2)
+            w.setframerate(rate)
+            w.writeframes(bytes(frames))
+        return path
+    except Exception:
+        logger.exception("Cannot synthesize sound: %s", key)
+        return None
 
 # ---------------- 翻译表 ----------------
 TR = {
@@ -209,6 +260,14 @@ TR = {
         "menu_hotkey": "全局快捷键动画",
         "hotkey_on_msg": "全局快捷键动画已开启",
         "hotkey_off_msg": "全局快捷键动画已关闭",
+        "menu_sound": "提示声音",
+        "menu_sound_pick": "提示音选择",
+        "sound_bell": "系统提示音",
+        "sound_ding": "清脆叮声",
+        "sound_chime": "双音风铃",
+        "sound_dong": "低沉咚声",
+        "sound_pop": "短促啵声",
+        "sound_alert": "三连提醒",
         "menu_lang": "切换为 English",
         "menu_size": "调整大小",
         "menu_skin": "换肤",
@@ -282,7 +341,7 @@ TR = {
             "今天也要加油！\n有任何需要，右键随时找我。",
             "屏幕盯久了容易累，\n休息一下，看看窗外吧。",
         ],
-        "about": "Clippy 桌面宠物 v0.2.5\n"
+        "about": "Clippy 桌面宠物 v0.2.6\n"
                  "官方 Clippy 素材逐帧动画\n"
                  "素材来源: smore-inc/clippy.js（MIT）\n"
                  "Python/tkinter + Pillow 打造。",
@@ -307,6 +366,14 @@ TR = {
         "menu_hotkey": "Global hotkey animations",
         "hotkey_on_msg": "Global hotkey animations enabled",
         "hotkey_off_msg": "Global hotkey animations disabled",
+        "menu_sound": "Notification sound",
+        "menu_sound_pick": "Choose notification sound",
+        "sound_bell": "System beep",
+        "sound_ding": "Ding",
+        "sound_chime": "Chime",
+        "sound_dong": "Dong",
+        "sound_pop": "Pop",
+        "sound_alert": "Triple alert",
         "menu_lang": "Switch to 中文",
         "menu_size": "Resize",
         "menu_skin": "Skin",
@@ -381,7 +448,7 @@ TR = {
             "Keep it up today!\nRight-click me anytime you need something.",
             "Staring at the screen too long is tiring.\nTake a break and look away.",
         ],
-        "about": "Clippy Desktop Pet v0.2.5\n"
+        "about": "Clippy Desktop Pet v0.2.6\n"
                  "Official Clippy sprite animations\n"
                  "Sprites: smore-inc/clippy.js (MIT)\n"
                  "Built with Python/tkinter + Pillow.",
@@ -567,9 +634,12 @@ class SpeechBubble(tk.Toplevel):
     def _on_click(self, e):
         for rect, key in self._buttons:
             if self._in_rect(e.x, e.y, rect):
+                self.hide()
+                # 先隐藏气泡再触发回调：若先 on_action，其内部 say() 会创建新气泡
+                # 并赋给 self.bubble，随后旧气泡 hide() -> hide_cb() 无条件把
+                # self.bubble 置 None，抹掉新气泡引用（孤儿气泡/叠屏）。
                 if callable(self.on_action):
                     self.on_action(key)
-                self.hide()
                 return
         if self._in_rect(e.x, e.y, self._close_rect):
             self.hide()
@@ -1077,6 +1147,12 @@ class ClippyPet:
         self._hk_job = None
         self._hk_prev = {}
 
+        # 提示声音
+        self.sound_on = self._s.get("sound_on", True)
+        self.sound_choice = self._s.get("sound_choice", SOUND_DEFAULT)
+        if self.sound_choice not in SOUND_KEYS:
+            self.sound_choice = SOUND_DEFAULT
+
         # 动画状态机
         self._seq = None
         self._ai = 0
@@ -1110,8 +1186,8 @@ class ClippyPet:
         if self.dnd_on:
             self._check_fullscreen()
         self.root.protocol("WM_DELETE_WINDOW", self.quit)
-        if SETTINGS_FILE == DEFAULT_SETTINGS_FILE and not os.path.exists(SETTINGS_FILE):
-            self._save_settings()  # one-time migration from the executable/source directory
+        if not os.path.exists(SETTINGS_FILE):
+            self._save_settings()  # 首次运行：在 exe/脚本目录落地 settings.json（含迁移来的旧值）
 
     def _save_settings(self):
         """将当前设置写入 settings.json（临时文件+原子替换，避免写坏）。"""
@@ -1129,6 +1205,8 @@ class ClippyPet:
             "zoom": self.zoom,
             "hotkey_on": self.hotkey_on,
             "hotkey_map": self.hotkey_map,
+            "sound_on": self.sound_on,
+            "sound_choice": self.sound_choice,
         }
         tmp = None
         try:
@@ -1149,6 +1227,40 @@ class ClippyPet:
                     os.unlink(tmp)
                 except OSError:
                     logger.exception("Cannot remove temporary settings: %s", tmp)
+
+    def _play_sound(self, preview=False):
+        """播放提示音；sound_on 关闭时静默（preview 除外）。异常回退系统提示音。"""
+        if not preview and not self.sound_on:
+            return
+        try:
+            if self.sound_choice == SOUND_BELL:
+                self.root.bell()
+                return
+            import winsound
+            path = _ensure_sound_wav(self.sound_choice)
+            if path:
+                winsound.PlaySound(path,
+                                   winsound.SND_FILENAME | winsound.SND_ASYNC)
+            else:
+                self.root.bell()
+        except Exception:
+            logger.exception("Cannot play notification sound")
+            try:
+                self.root.bell()
+            except Exception:
+                pass
+
+    def _toggle_sound(self):
+        self.sound_on = self.sound_var.get()
+        self._save_settings()
+        if self.sound_on:
+            self._play_sound(preview=True)   # 开启时立即试听
+
+    def _pick_sound(self, key):
+        self.sound_choice = key
+        self.sound_choice_var.set(key)
+        self._save_settings()
+        self._play_sound(preview=True)       # 切换时试听
 
     def _toggle_pin(self):
         """显示在最前开关：控制 clippy 主窗口置顶。"""
@@ -1330,18 +1442,29 @@ class ClippyPet:
             pass
 
     @staticmethod
+    def _rect_covers_monitor(rl, rt, rr, rb, ml, mt, mr, mb, tol=4):
+        """纯几何判定：矩形是否覆盖显示器整屏区域（容差内允许阴影/不可见边框外扩）。"""
+        mw = mr - ml
+        mh = mb - mt
+        return (rr - rl >= mw - tol and rb - rt >= mh - tol
+                and rl <= ml + tol and rt <= mt + tol)
+
+    @staticmethod
     def _hwnd_is_fullscreen(hwnd):
         """判定指定窗口是否处于真全屏（覆盖整块显示器，非最大化窗口）。
 
-        旧实现只比较窗口尺寸，导致三类误判：
-        1) 最大化窗口（含 DWM 阴影外框时尺寸恰好等于屏幕）被当作全屏；
-        2) 点击桌面（Progman/WorkerW 全屏）时 clippy 被隐藏；
-        3) 隐藏/最小化的全屏窗口（如最小化的游戏）被当作当前全屏。
-        修复：排除桌面壳层、不可见/最小化窗口、以及「带标准边框的
-        最大化窗口」（任务栏自动隐藏时其可视矩形恰等于整屏，但只是
-        最大化不是全屏）；用 DwmGetWindowAttribute 取真实可视矩形
-        （剔除阴影/边框），以窗口所在显示器整屏区域作比较，并校验
-        位置从显示器左上角开始，支持多显示器。
+        判定要点（逐条对应一类历史误判）：
+        1) 桌面壳层（Progman/WorkerW）与任务栏不算全屏应用；
+        2) 不可见/最小化窗口（-32000 偏移的隐藏全屏窗）不参与判定；
+        3) 带 WS_MAXIMIZE 的窗口一律不算真全屏：用户/应用最大化窗口
+           时 Windows 置该位；真全屏（游戏独占/无边框、浏览器 F11、
+           播放器全屏）都是把窗口改为整屏尺寸、不置 maximize 位。
+           旧规则只排除「最大化+带标题栏/可调边框」，无边框最大化
+           窗口（Discord 等 Electron 应用）在任务栏自动隐藏时可视
+           矩形恰等于整屏 → 非全屏误隐藏；
+        4) 用 DwmGetWindowAttribute 取真实可视矩形（剔除阴影/边框），
+           以窗口所在显示器整屏区域作比较，并校验位置从显示器左上角
+           开始，支持多显示器。
         """
         try:
             import ctypes
@@ -1356,6 +1479,7 @@ class ClippyPet:
                 return False  # 桌面/任务栏不是全屏应用
 
             # 取根窗口：避免浮动子层（如 CEF-OSC-WIDGET）干扰判定
+            user32.GetAncestor.restype = wintypes.HWND  # 防 64 位截断
             root = user32.GetAncestor(hwnd, 2)  # GA_ROOT
 
             # 不可见/最小化窗口不参与判定：隐藏的全屏窗口、最小化的
@@ -1366,15 +1490,12 @@ class ClippyPet:
             if user32.IsIconic(root):
                 return False
 
-            # 排除「普通可调整窗口最大化」：带标题栏/可调边框的最大化
-            # 窗口只是最大化而非全屏（任务栏自动隐藏时其可视矩形恰等于
-            # 整屏）。无边框最大化（WS_POPUP 无标题，如游戏/播放器
-            # 全屏）保留判定。
+            # 「最大化」一律不算真全屏（见 docstring 第 3 条）：真全屏
+            # 不置 WS_MAXIMIZE 位，只有最大化操作才置位。
             user32.GetWindowLongPtrW.restype = ctypes.c_ssize_t
             style = user32.GetWindowLongPtrW(root, -16)  # GWL_STYLE
-            WS_MAXIMIZE, WS_CAPTION, WS_THICKFRAME = (
-                0x01000000, 0x00C00000, 0x00040000)
-            if (style & WS_MAXIMIZE) and (style & (WS_CAPTION | WS_THICKFRAME)):
+            WS_MAXIMIZE = 0x01000000
+            if style & WS_MAXIMIZE:
                 return False
 
             # 真实可视矩形（DWM 扩展边框，剔除阴影外框）
@@ -1395,6 +1516,7 @@ class ClippyPet:
                     ("rcWork", wintypes.RECT),
                     ("dwFlags", wintypes.DWORD),
                 ]
+            user32.MonitorFromWindow.restype = wintypes.HMONITOR
             mon = user32.MonitorFromWindow(
                 root, 2)  # MONITOR_DEFAULTTONEAREST
             mi = MONITORINFO()
@@ -1402,13 +1524,9 @@ class ClippyPet:
             if not user32.GetMonitorInfoW(mon, ctypes.byref(mi)):
                 return False
             m = mi.rcMonitor
-            mw = m.right - m.left
-            mh = m.bottom - m.top
-            w = rect.right - rect.left
-            h = rect.bottom - rect.top
-            return (w >= mw - 4 and h >= mh - 4
-                    and rect.left <= m.left + 4
-                    and rect.top <= m.top + 4)
+            return self._rect_covers_monitor(
+                rect.left, rect.top, rect.right, rect.bottom,
+                m.left, m.top, m.right, m.bottom)
         except Exception:
             return False
 
@@ -1416,15 +1534,23 @@ class ClippyPet:
         """检测当前是否有真全屏窗口。
 
         不能只信 GetForegroundWindow：clippy 置顶后用户点击/拖拽过它，
-        前台句柄会一直停在 clippy 自己（248×186）上，导致全屏应用漏判
-        ——「显示在最前」+「全屏免打扰」同开时失效。因此前台是 clippy
-        时改为遍历 Z 序顶层窗口。
+        前台句柄会一直停在 clippy 自己身上，导致全屏应用漏判——
+        「显示在最前」+「全屏免打扰」同开时失效。因此前台属于本进程
+        （宠物/气泡/设置窗/注入的 IME 窗）时改为遍历 Z 序顶层窗口。
 
-        遍历规则（修复误判）：从 Z 序顶部往下找**第一个可见的、非
-        驻留/壳层类的顶层窗口**——它就是用户当前实际看到的窗口，它的
-        全屏状态即答案。旧实现遍历所有窗口、任一全屏即判 True，导致：
-        1) 隐藏/最小化的全屏窗口误判（用户没在看它也隐藏 clippy）；
-        2) 后台挂着的全屏窗口误判（用户切到普通窗口工作也被隐藏）。
+        本进程窗口识别用「窗口所属进程 == 自身 PID」：旧实现拿
+        winfo_id() 与 GetForegroundWindow() 比较，但 winfo_id() 返回的
+        是 Tk 内部窗口 ID 而非真实 HWND（实测 0xe1536，真实 TkTopLevel
+        的 HWND 是 0x1c40ff4），永远不相等 → 「前台是 clippy」分支形同
+        虚设，置顶点开宠物后全屏应用被持续漏判。
+
+        遍历规则（Z 序自上而下，跳过本进程窗口、驻留/壳层类、不可见/
+        最小化与过小辅助窗口）：
+        1) 第一个「覆盖整屏」的窗口 → 用户正处在全屏应用中（True）；
+        2) 第一个「非置顶」的有意义窗口 → 用户实际在用的窗口，它的
+           全屏状态即答案（通常为 False）；
+        3) 置顶但不覆盖整屏 → 视为叠加层（Discord/Steam 覆盖层、输入法
+           候选窗、通知等），跳过后继续往下找，全屏判定不再被叠加层截断。
         """
         import ctypes
         from ctypes import wintypes
@@ -1434,9 +1560,11 @@ class ClippyPet:
             user32.GetForegroundWindow.restype = wintypes.HWND
             user32.GetWindow.restype = wintypes.HWND
             user32.GetTopWindow.restype = wintypes.HWND
-            my = int(self.root.winfo_id())
+            user32.GetAncestor.restype = wintypes.HWND
+            my_pid = ctypes.windll.kernel32.GetCurrentProcessId()
+
             fg = user32.GetForegroundWindow()
-            if fg and fg != my:
+            if fg and self._hwnd_pid(fg) != my_pid:
                 # 前台快速变化检测：前台句柄与矩形均未变 → 结果不变，
                 # 跳过 DWM/显示器查询（消除每 2 秒轮询的 Win32 开销）。
                 fr = wintypes.RECT()
@@ -1449,32 +1577,55 @@ class ClippyPet:
                     self._dnd_last_result = result
                     return result
                 return False
-            # 前台是 clippy（或不可用）：遍历 Z 序顶层窗口。
+            # 前台是本进程窗口（或不可用）：遍历 Z 序顶层窗口。
             # 注意不能 GetWindow(NULL, GW_HWNDFIRST)——hWnd 为 NULL 时
             # 该调用行为未定义（实测返回 0）；须用 GetTopWindow(NULL)
             # 取 Z 序最顶顶层窗口作起点。
+            user32.GetWindowLongPtrW.restype = ctypes.c_ssize_t
+            WS_EX_TOPMOST = 0x00000008
             h = user32.GetTopWindow(None)
             while h:
-                if h != my and not self._is_resident_class(h):
+                if (self._hwnd_pid(h) != my_pid
+                        and not self._is_resident_class(h)):
                     root = user32.GetAncestor(h, 2)
                     if (user32.IsWindowVisible(root)
                             and not user32.IsIconic(root)):
                         # 跳过系统常驻的极小辅助窗口（IME、GDI Hook、
-                        # ThumbnailDeviceHelper 等 1x1 可见窗口）——
-                        # 它们不是用户当前观看的窗口，否则会导致
-                        # 全屏判定被这些辅助窗口截断。
+                        # ThumbnailDeviceHelper 等 1x1 可见窗口）。
                         rr = wintypes.RECT()
                         if user32.GetWindowRect(root, ctypes.byref(rr)):
                             w = rr.right - rr.left
                             hh = rr.bottom - rr.top
                             if w >= 100 and hh >= 60:
-                                # 第一个有意义的可见非驻留顶层窗口：
-                                # 它是否全屏即当前是否处于全屏
-                                return self._hwnd_is_fullscreen(h)
+                                # 覆盖整屏 → 用户正处在全屏应用中
+                                if self._hwnd_is_fullscreen(h):
+                                    return True
+                                # 非置顶 → 用户实际在用的窗口，
+                                # 它不是全屏即答案是否
+                                ex = user32.GetWindowLongPtrW(
+                                    root, -20)  # GWL_EXSTYLE
+                                if not (ex & WS_EX_TOPMOST):
+                                    return False
+                                # 置顶但不全屏 → 叠加层，继续往下找
                 h = user32.GetWindow(h, 2)  # GW_HWNDNEXT
             return False
         except Exception:
             return False
+
+    @staticmethod
+    def _hwnd_pid(hwnd):
+        """窗口所属进程 ID；句柄无效或调用失败返回 0。"""
+        try:
+            import ctypes
+            from ctypes import wintypes
+            fn = ctypes.windll.user32.GetWindowThreadProcessId
+            fn.argtypes = [wintypes.HWND, ctypes.POINTER(wintypes.DWORD)]
+            pid = wintypes.DWORD()
+            if not fn(hwnd, ctypes.byref(pid)):
+                return 0
+            return pid.value
+        except Exception:
+            return 0
 
     @staticmethod
     def _is_resident_class(hwnd):
@@ -1726,7 +1877,11 @@ class ClippyPet:
         changed = self._cur is None or self._ai != new_idx
         self._ai = new_idx
         at_last = self._ai >= len(self._seq) - 1
-        if not (at_last and self._use_exit):
+        # useExitBranching 动画的末帧是空哨兵帧（file=None/d=0）：到达时不把 _cur
+        # 切过去，避免画空帧（宠物消失）且 d=0 造成 after(0) 急转，保持前一帧即可。
+        # 但 _cur 仍为 None 时（如单帧动画 GetAttentionReturn）必须赋值，
+        # 否则下方 f["d"] 抛 TypeError: 'NoneType' object is not subscriptable。
+        if not (at_last and self._use_exit and self._cur is not None):
             self._cur = self._seq[self._ai]
         f = self._cur
         delay = int(f["d"] * self._anim_speed)   # 待机放慢：帧时长 × 系数
@@ -1794,8 +1949,19 @@ class ClippyPet:
 
     def _drag_move(self, event):
         if self._drag:
-            self.root.geometry(f"+{event.x_root - self._drag[0]}"
-                               f"+{event.y_root - self._drag[1]}")
+            nx = event.x_root - self._drag[0]
+            ny = event.y_root - self._drag[1]
+            # 先记录本体旧位置，移动后让气泡同步平移（修复：拖动时气泡留在原地）
+            ox, oy = self.root.winfo_rootx(), self.root.winfo_rooty()
+            self.root.geometry(f"+{nx}+{ny}")
+            b = self.bubble
+            if b is not None:
+                try:
+                    if b.winfo_exists():
+                        b.geometry(f"+{b.winfo_rootx() + nx - ox}"
+                                   f"+{b.winfo_rooty() + ny - oy}")
+                except tk.TclError:      # 气泡恰好在拖动中销毁
+                    self.bubble = None
 
     # ---------- 提醒 ----------
     def _reschedule_all(self, first_run=False):
@@ -1818,7 +1984,7 @@ class ClippyPet:
     def _alert(self, semantic):
         if self._dnd_active:      # 全屏免打扰：不响铃、不表演
             return
-        self.root.bell()
+        self._play_sound()
         self.play_semantic(semantic,
                            on_done=self._idle_next)
 
@@ -2104,6 +2270,17 @@ class ClippyPet:
         m.add_checkbutton(label=self.tr("menu_hotkey"),
                           variable=self.hotkey_var,
                           command=self._toggle_hotkey)
+        self.sound_var = tk.BooleanVar(value=self.sound_on)
+        m.add_checkbutton(label=self.tr("menu_sound"),
+                          variable=self.sound_var,
+                          command=self._toggle_sound)
+        sm = tk.Menu(m, tearoff=0)
+        self.sound_choice_var = tk.StringVar(value=self.sound_choice)
+        for key in SOUND_KEYS:
+            sm.add_radiobutton(label=self.tr("sound_" + key), value=key,
+                               variable=self.sound_choice_var,
+                               command=lambda k=key: self._pick_sound(k))
+        m.add_cascade(label=self.tr("menu_sound_pick"), menu=sm)
         m.add_separator()
         m.add_command(label=self.tr("menu_lang"), command=self._toggle_lang)
         m.add_separator()
@@ -2222,6 +2399,8 @@ class ClippyPet:
         self.dnd_var.set(self.dnd_on)
         self.auto_var.set(self.autostart_on)
         self.skin_var.set(self.skin)
+        self.sound_var.set(self.sound_on)
+        self.sound_choice_var.set(self.sound_choice)
         self.menu.tk_popup(event.x_root, event.y_root)
 
     def _set_reminder_enabled(self, kind, enabled):
