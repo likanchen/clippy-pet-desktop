@@ -60,6 +60,10 @@ def pet():
     x.sound_choice = cp.SOUND_DEFAULT
     x.bubble = None
     x.water_job = x.exercise_job = x.pomo_job = x._dnd_job = None
+    x._ota_job = None
+    x.auto_check_update = True
+    x.last_update_check = ""
+    x.ota_dismissed = ""
     x.water_enabled = x.exercise_enabled = True
     x.water_interval = 45 * 60000
     x.exercise_interval = 60 * 60000

@@ -10,13 +10,19 @@ import collections
 import io
 import json
 import os
+import hashlib
 import random
+import queue
+import subprocess
 import sys
 import logging
 from logging.handlers import RotatingFileHandler
 import tempfile
+import threading
 import time
 import tkinter as tk
+import urllib.request
+import webbrowser
 
 from PIL import (Image, ImageDraw, ImageFilter, ImageFont,
                  ImageOps, ImageTk)
@@ -105,6 +111,16 @@ USER_DATA_DIR = os.path.join(os.environ.get("LOCALAPPDATA") or
 SETTINGS_FILE = os.path.join(APP_DIR, "settings.json")
 DEFAULT_SETTINGS_FILE = os.path.join(USER_DATA_DIR, "settings.json")
 LEGACY_SETTINGS_FILE = DEFAULT_SETTINGS_FILE
+
+# ---------------- OTA 更新（GitHub Releases） ----------------
+APP_VERSION = "0.2.6"
+GITHUB_REPO = "likanchen/clippy-pet-desktop"
+GITHUB_API_LATEST = "https://api.github.com/repos/%s/releases/latest" % GITHUB_REPO
+GITHUB_RELEASES_PAGE = "https://github.com/%s/releases/latest" % GITHUB_REPO
+UPDATE_CHECK_INTERVAL_MS = 24 * 3600 * 1000  # 自动检查间隔（毫秒）：24 小时
+UPDATE_HTTP_TIMEOUT = 10                     # 网络超时（秒）
+UPDATE_STAGE_DIR = os.path.join(USER_DATA_DIR, "update")  # 下载暂存目录
+OTA_ACCENT = (37, 116, 214)                  # OTA 气泡主题色（标题蓝）
 logger = logging.getLogger("clippy_pet")
 
 
@@ -162,7 +178,7 @@ def _validate_settings(data):
         return {}
     out = {}
     for key in ("pin_on", "dnd_on", "water_enabled", "exercise_enabled",
-                "hotkey_on", "sound_on"):
+                "hotkey_on", "sound_on", "auto_check_update"):
         if type(data.get(key)) is bool:
             out[key] = data[key]
     for key, choices in (("lang", ("zh", "en")),
@@ -170,6 +186,10 @@ def _validate_settings(data):
                          ("sound_choice", SOUND_KEYS)):
         if isinstance(data.get(key), str) and data[key] in choices:
             out[key] = data[key]
+    for key in ("last_update_check", "ota_dismissed"):
+        v = data.get(key)
+        if isinstance(v, str) and 0 < len(v) <= 32:
+            out[key] = v
     zoom = data.get("zoom")
     if type(zoom) in (int, float) and zoom in ZOOM_STEPS:
         out["zoom"] = zoom
@@ -204,6 +224,121 @@ def _load_settings():
     except (OSError, ValueError):
         logger.exception("Cannot load settings: %s", path)
         return {}
+
+
+# ---------------- OTA 更新：纯逻辑（GitHub Releases） ----------------
+def _parse_version(tag):
+    """'v0.2.7' / '0.3' / 'v1.0.0-beta.1' -> (0,2,7)/(0,3)/(1,0,0)；不可解析返回 None。"""
+    s = str(tag or "").strip().lstrip("vV")
+    if not s:
+        return None
+    s = s.split("-")[0].split("+")[0]
+    parts = []
+    for p in s.split("."):
+        digits = "".join(ch for ch in p if ch.isdigit())
+        if not digits:
+            return None
+        parts.append(int(digits))
+    return tuple(parts) or None
+
+
+def _is_newer(latest_tag, current_version):
+    """latest_tag 是否比 current_version 新；任一不可解析返回 False。"""
+    a, b = _parse_version(latest_tag), _parse_version(current_version)
+    if a is None or b is None:
+        return False
+    n = max(len(a), len(b))
+    return a + (0,) * (n - len(a)) > b + (0,) * (n - len(b))
+
+
+def _short_err(err):
+    """取异常信息首行并截断，用于气泡展示。"""
+    s = str(err or "").strip().splitlines()
+    return (s[0] if s else "unknown")[:80]
+
+
+def _fetch_release_latest():
+    """请求 GitHub 最新 release JSON；网络/解析失败抛异常。"""
+    req = urllib.request.Request(GITHUB_API_LATEST, headers={
+        "Accept": "application/vnd.github+json",
+        "User-Agent": "ClippyPet/%s" % APP_VERSION,
+    })
+    with urllib.request.urlopen(req, timeout=UPDATE_HTTP_TIMEOUT) as r:
+        return json.loads(r.read().decode("utf-8"))
+
+
+def _pick_update_assets(release):
+    """从 release assets 中挑 Windows 安装包(.exe)与 SHA256SUMS.txt。
+    返回 (exe_asset, sums_asset)；找不到为 (None, None)。"""
+    exe = sums = None
+    for a in (release.get("assets") or []):
+        name = str(a.get("name") or "").lower()
+        if exe is None and name.endswith(".exe") and "clippypet" in name:
+            exe = a
+        elif sums is None and name in ("sha256sums.txt", "sha256.txt"):
+            sums = a
+    return exe, sums
+
+
+def _expected_sha256(sums_text, asset_name):
+    """从 SHA256SUMS.txt 内容找 asset_name 的哈希（兼容 git 风格 * 前缀）。"""
+    for line in (sums_text or "").splitlines():
+        parts = line.split()
+        if len(parts) >= 2 and parts[1].lstrip("*") == asset_name:
+            return parts[0].lower()
+    return None
+
+
+def _sha256_of(path):
+    h = hashlib.sha256()
+    with open(path, "rb") as f:
+        for block in iter(lambda: f.read(1 << 20), b""):
+            h.update(block)
+    return h.hexdigest()
+
+
+def _download_to(url, dest, progress_cb=None):
+    """下载 url 到 dest（.part 临时文件 + 原子改名）。
+    progress_cb(0-99) 在下载线程回调，勿直接触碰控件。"""
+    tmp = dest + ".part"
+    try:
+        req = urllib.request.Request(
+            url, headers={"User-Agent": "ClippyPet/%s" % APP_VERSION})
+        with urllib.request.urlopen(req, timeout=UPDATE_HTTP_TIMEOUT) as r:
+            total = int(r.headers.get("Content-Length") or 0)
+            done = 0
+            with open(tmp, "wb") as f:
+                while True:
+                    chunk = r.read(65536)
+                    if not chunk:
+                        break
+                    f.write(chunk)
+                    done += len(chunk)
+                    if progress_cb and total > 0:
+                        progress_cb(min(99, done * 100 // total))
+        os.replace(tmp, dest)
+    finally:
+        if os.path.exists(tmp):
+            try:
+                os.unlink(tmp)
+            except OSError:
+                pass
+    return dest
+
+
+def _write_update_helper(staged, target):
+    """写「等旧进程退出→覆盖 exe→重启」辅助脚本，返回其路径。
+    Windows 运行中的 exe 无法被覆盖，必须等本进程退出后再复制。
+    用 mbcs（系统 ANSI 代码页）编码，保证 cmd 能读中文路径。"""
+    os.makedirs(UPDATE_STAGE_DIR, exist_ok=True)
+    helper = os.path.join(UPDATE_STAGE_DIR, "install_update.cmd")
+    with open(helper, "w", encoding="mbcs", errors="replace") as f:
+        f.write("@echo off\r\n"
+                "ping -n 6 127.0.0.1 >nul\r\n"
+                "copy /y \"%s\" \"%s\" >nul && del /q \"%s\"\r\n"
+                "start \"\" \"%s\"\r\n" % (staged, target, staged, target))
+    return helper
+
 
 # 按需合成提示音 WAV（USER_DATA_DIR/sounds/ 下只生成一次并缓存）；失败返回 None
 def _ensure_sound_wav(key):
@@ -346,6 +481,26 @@ TR = {
                  "素材来源: smore-inc/clippy.js（MIT）\n"
                  "Python/tkinter + Pillow 打造。",
 "lang_switched":"语言已切换为简体中文",
+        "menu_check_update": "检查更新...",
+        "menu_auto_update": "自动检查更新",
+        "ota_title": "软件更新",
+        "ota_checking": "正在检查更新...",
+        "ota_latest": "已是最新版本 v{n}，\n继续保持！",
+        "ota_found_title": "发现新版本 v{n}",
+        "ota_found": "检测到新版本！\n当前版本 v{cur}。\n点击「立即更新」自动下载并安装。",
+        "ota_btn_now": "立即更新",
+        "ota_btn_page": "下载页",
+        "ota_btn_later": "以后再说",
+        "ota_downloading": "正在下载 v{n}...\n进度 {pct}%",
+        "ota_verify_fail": "更新包校验失败，\n已取消本次更新。",
+        "ota_dl_fail": "下载更新失败：\n{err}\n可打开下载页手动更新。",
+        "ota_restarting": "更新已就绪！\n即将自动重启...",
+        "ota_need_page": "当前目录无法自动覆盖安装，\n已为你打开下载页面。",
+        "ota_manual_only": "源码运行模式不支持自动更新，\n已为你打开下载页面。",
+        "ota_later_msg": "好的，v{n} 不再提醒。\n（右键菜单仍可随时手动检查）",
+        "ota_check_fail": "检查更新失败：\n{err}",
+        "ota_auto_on": "已开启自动检查更新",
+        "ota_auto_off": "已关闭自动检查更新",
     },
     "en": {
         "bubble_title": "Clippy Assistant",
@@ -453,6 +608,26 @@ TR = {
                  "Sprites: smore-inc/clippy.js (MIT)\n"
                  "Built with Python/tkinter + Pillow.",
 "lang_switched":"Language switched to English",
+        "menu_check_update": "Check for updates...",
+        "menu_auto_update": "Auto-check updates",
+        "ota_title": "Update",
+        "ota_checking": "Checking for updates...",
+        "ota_latest": "You are on the latest version v{n}.",
+        "ota_found_title": "New version v{n} available",
+        "ota_found": "A new version is available!\nCurrent: v{cur}.\nClick 'Update Now' to download and install.",
+        "ota_btn_now": "Update Now",
+        "ota_btn_page": "Download",
+        "ota_btn_later": "Later",
+        "ota_downloading": "Downloading v{n}...\n{pct}%",
+        "ota_verify_fail": "Update verification failed.\nInstallation cancelled.",
+        "ota_dl_fail": "Download failed:\n{err}\nYou can update manually from the download page.",
+        "ota_restarting": "Update ready!\nRestarting...",
+        "ota_need_page": "Cannot auto-install in this directory.\nOpening the download page.",
+        "ota_manual_only": "Auto-update requires the packaged app.\nOpening the download page.",
+        "ota_later_msg": "OK, I won't remind you about v{n} again.",
+        "ota_check_fail": "Update check failed:\n{err}",
+        "ota_auto_on": "Auto-check for updates: ON",
+        "ota_auto_off": "Auto-check for updates: OFF",
     },
 }
 
@@ -543,7 +718,8 @@ class SpeechBubble(tk.Toplevel):
     BG = "#FF00FF"           # 窗口底色 = 色键（图片圆角外也为此色 → 透明）
 
     def __init__(self, master, text, buttons, on_action, hide_cb,
-                 auto_hide_ms=None, anchor=None, title="回形针助手"):
+                 auto_hide_ms=None, anchor=None, title="回形针助手",
+                 accent=None):
         super().__init__(master)
         self.on_action = on_action
         self.hide_cb = hide_cb
@@ -604,7 +780,7 @@ class SpeechBubble(tk.Toplevel):
         self._photo = tk.PhotoImage(
             master=self,
             data=render_speech_png(w2, h2, body_w, body_h, title, lines,
-                                   buttons, edge, tp))
+                                   buttons, edge, tp, accent=accent))
         cv = tk.Canvas(self, width=w2, height=h2, bg=self.BG,
                        highlightthickness=0, bd=0)
         cv.pack()
@@ -838,7 +1014,7 @@ def render_bubble_png(w, h, title, work_label, break_label,
 
 
 def render_speech_png(w, h, body_w, body_h, title, lines, buttons,
-                      tail_edge, tail_pos):
+                      tail_edge, tail_pos, accent=None):
     """整张渲染 Clippy 风格消息气泡：淡黄底圆角矩形 + 黑边 + 三角尾巴
     + 标题/关闭 ✕/多行正文/按钮。圆角外填充 MAGENTA 色键（窗口透明），
     单图层不透明 PNG。w/h 为窗口尺寸（含尾巴）。"""
@@ -875,7 +1051,12 @@ def render_speech_png(w, h, body_w, body_h, title, lines, buttons,
     d.line([tri[1], tri[2]], fill=BLACK, width=2)
 
     # 标题 + 关闭 X（用线条绘制，避免字体缺字符显示方框）
-    d.text((18 + ox, 14 + oy), title, font=f_title, fill=(64, 64, 64))
+    d.text((18 + ox, 14 + oy), title, font=f_title,
+           fill=accent if accent else (64, 64, 64))
+    if accent:
+        _tw = f_title.getlength(title)
+        d.line([(18 + ox, 31 + oy), (18 + ox + _tw, 31 + oy)],
+               fill=accent, width=2)
     cx0 = body_w - 22 + ox
     cy0 = 15 + oy
     d.line([(cx0, cy0), (cx0 + 10, cy0 + 10)], fill=(128, 128, 128), width=1)
@@ -1153,6 +1334,15 @@ class ClippyPet:
         if self.sound_choice not in SOUND_KEYS:
             self.sound_choice = SOUND_DEFAULT
 
+        # OTA 更新状态
+        self.auto_check_update = self._s.get("auto_check_update", True)
+        self.last_update_check = self._s.get("last_update_check", "")
+        self.ota_dismissed = self._s.get("ota_dismissed", "")
+        self._ota = None               # 最新 release 信息（发现新版本后填充）
+        self._update_busy = False      # 检查/下载进行中（防重入）
+        self._ota_downloading = False  # 下载进度轮询开关
+        self._ota_job = None           # 自动检查 after 句柄
+
         # 动画状态机
         self._seq = None
         self._ai = 0
@@ -1207,6 +1397,9 @@ class ClippyPet:
             "hotkey_map": self.hotkey_map,
             "sound_on": self.sound_on,
             "sound_choice": self.sound_choice,
+            "auto_check_update": self.auto_check_update,
+            "last_update_check": self.last_update_check,
+            "ota_dismissed": self.ota_dismissed,
         }
         tmp = None
         try:
@@ -2148,7 +2341,8 @@ class ClippyPet:
                  auto_hide_ms=4000)
 
     # ---------- 气泡 ----------
-    def say(self, text, buttons=None, auto_hide_ms=15000):
+    def say(self, text, buttons=None, auto_hide_ms=15000, title=None,
+            accent=None):
         if self._dnd_active or self._quitting:
             return
         if self.bubble is not None:
@@ -2164,7 +2358,7 @@ class ClippyPet:
             self.root, text, buttons or [],
             on_action=self._on_action, hide_cb=self._clear_bubble,
             auto_hide_ms=auto_hide_ms, anchor=anchor,
-            title=self.tr("bubble_title"))
+            title=title or self.tr("bubble_title"), accent=accent)
 
     def _clear_bubble(self):
         self.bubble = None
@@ -2200,6 +2394,12 @@ class ClippyPet:
             self._start_work_phase()
         elif key == "pomo_stop":
             self.stop_pomodoro()
+        elif key == "ota_update":
+            self._on_ota_update()
+        elif key == "ota_page":
+            self._on_ota_page()
+        elif key == "ota_later":
+            self._on_ota_later()
 
     # ---------- 菜单 ----------
 
@@ -2256,6 +2456,8 @@ class ClippyPet:
         m.add_separator()
         m.add_command(label=self.tr("menu_greet"), command=self._greet)
         m.add_command(label=self.tr("menu_about"), command=self._about)
+        m.add_command(label=self.tr("menu_check_update"),
+                      command=lambda: self._check_updates(manual=True))
         m.add_separator()
         self.pin_var = tk.BooleanVar(value=self.pin_on)
         self.dnd_var = tk.BooleanVar(value=self.dnd_on)
@@ -2281,6 +2483,10 @@ class ClippyPet:
                                variable=self.sound_choice_var,
                                command=lambda k=key: self._pick_sound(k))
         m.add_cascade(label=self.tr("menu_sound_pick"), menu=sm)
+        self.auto_update_var = tk.BooleanVar(value=self.auto_check_update)
+        m.add_checkbutton(label=self.tr("menu_auto_update"),
+                          variable=self.auto_update_var,
+                          command=self._toggle_auto_update)
         m.add_separator()
         m.add_command(label=self.tr("menu_lang"), command=self._toggle_lang)
         m.add_separator()
@@ -2439,6 +2645,244 @@ class ClippyPet:
     def _about(self):
         self.say(self.tr("about"), auto_hide_ms=8000)
 
+    # ---------- OTA 更新（GitHub Releases） ----------
+    def _ota_say(self, text, buttons=None, auto_hide_ms=5000, title=None):
+        """OTA 专用气泡：蓝色标题+主题色下划线，区别于普通提醒。"""
+        self.say(text, buttons=buttons, auto_hide_ms=auto_hide_ms,
+                 title=title or self.tr("ota_title"), accent=OTA_ACCENT)
+
+    def _toggle_auto_update(self):
+        self.auto_check_update = self.auto_update_var.get()
+        self._ota_say(self.tr("ota_auto_on" if self.auto_check_update
+                              else "ota_auto_off"), auto_hide_ms=3000)
+        self._save_settings()
+        if self.auto_check_update:
+            self._schedule_auto_update(5000)   # 开启后稍候即查一次
+
+    def _schedule_auto_update(self, delay_ms):
+        if self._ota_job is not None:
+            try:
+                self.root.after_cancel(self._ota_job)
+            except Exception:
+                pass
+        self._ota_job = self.root.after(delay_ms, self._maybe_auto_update)
+
+    def _maybe_auto_update(self):
+        self._ota_job = None
+        if self._quitting or not self.auto_check_update:
+            return
+        if self.last_update_check != time.strftime("%Y-%m-%d"):
+            self._check_updates(manual=False)
+        self._schedule_auto_update(UPDATE_CHECK_INTERVAL_MS)  # 24h 后复查
+
+    def _bg_call(self, fn, done):
+        """后台线程跑 fn()，经 queue + after 轮询把结果搬回主线程。
+        Tkinter 非线程安全：worker 线程绝不触碰控件，只由主线程 pump 消费。
+        done(result, error)——成功时 error 为 None。"""
+        q = queue.Queue()
+
+        def worker():
+            try:
+                q.put((True, fn(), None))
+            except Exception as e:
+                q.put((False, None, e))
+
+        def pump():
+            try:
+                ok, res, err = q.get_nowait()
+            except queue.Empty:
+                if not self._quitting:
+                    self.root.after(120, pump)
+                return
+            if ok:
+                done(res, None)
+            else:
+                done(None, err)
+
+        threading.Thread(target=worker, daemon=True).start()
+        self.root.after(120, pump)
+
+    def _check_updates(self, manual=False):
+        """检查 GitHub 最新 release。手动必有结果气泡；自动仅新版本才弹。"""
+        if self._update_busy:
+            if manual:
+                self._ota_say(self.tr("ota_checking"), auto_hide_ms=2500)
+            return
+        self._update_busy = True
+        if manual:
+            self._ota_say(self.tr("ota_checking"), auto_hide_ms=None)
+
+        def on_done(release, err):
+            self._update_busy = False
+            if err is not None or not isinstance(release, dict):
+                logger.warning("Update check failed: %s", err)
+                if manual:
+                    self._ota_say(self.tr("ota_check_fail",
+                                          err=_short_err(err)),
+                                  auto_hide_ms=6000)
+                return
+            tag = str(release.get("tag_name") or "")
+            if not _is_newer(tag, APP_VERSION):
+                if manual:
+                    self._ota_say(self.tr("ota_latest", n=APP_VERSION),
+                                  auto_hide_ms=5000)
+                else:
+                    self.last_update_check = time.strftime("%Y-%m-%d")
+                    self._save_settings()
+                return
+            if not manual and self.ota_dismissed == tag:
+                return                       # 用户已对该版本选过「以后再说」
+            self._ota = {
+                "tag": tag,
+                "html_url": str(release.get("html_url")
+                                or GITHUB_RELEASES_PAGE),
+                "assets": release.get("assets") or [],
+            }
+            if not manual and self._dnd_active:
+                return                       # 免打扰期间不弹窗
+            self._ota_say(
+                self.tr("ota_found", cur=APP_VERSION),
+                buttons=[(self.tr("ota_btn_now"), "ota_update"),
+                         (self.tr("ota_btn_page"), "ota_page"),
+                         (self.tr("ota_btn_later"), "ota_later")],
+                auto_hide_ms=None,
+                title=self.tr("ota_found_title", n=tag.lstrip("vV")))
+
+        self._bg_call(_fetch_release_latest, on_done)
+
+    def _on_ota_page(self):
+        url = (self._ota or {}).get("html_url") or GITHUB_RELEASES_PAGE
+        try:
+            webbrowser.open(url)
+        except Exception:
+            logger.exception("Cannot open release page: %s", url)
+
+    def _on_ota_later(self):
+        tag = (self._ota or {}).get("tag") or ""
+        if tag:
+            self.ota_dismissed = tag
+            self._save_settings()
+        self._ota_say(self.tr("ota_later_msg", n=tag.lstrip("vV") or tag),
+                      auto_hide_ms=4000)
+
+    def _on_ota_update(self):
+        """点「立即更新」：校验目录可写 → 后台下载 → 校验哈希 → 覆盖重启。"""
+        info = self._ota
+        if not info or self._update_busy:
+            return
+        if not getattr(sys, "frozen", False):
+            self._ota_say(self.tr("ota_manual_only"), auto_hide_ms=6000)
+            self._on_ota_page()
+            return
+        exe, sums = _pick_update_assets(info)
+        target_dir = os.path.dirname(os.path.abspath(sys.executable))
+        if exe is None or not exe.get("browser_download_url") \
+                or not os.access(target_dir, os.W_OK):
+            self._ota_say(self.tr("ota_need_page"), auto_hide_ms=6000)
+            self._on_ota_page()
+            return
+        self._update_busy = True
+        self._ota_download(info["tag"], exe, sums)
+
+    def _ota_download(self, tag, exe, sums):
+        url = str(exe["browser_download_url"])
+        name = str(exe.get("name") or "ClippyPet-update.exe")
+        self._ota_say(self.tr("ota_downloading", n=tag.lstrip("vV"), pct=0),
+                      auto_hide_ms=None)
+        state = {"pct": 0, "shown": -10}
+
+        def work():
+            os.makedirs(UPDATE_STAGE_DIR, exist_ok=True)
+            dest = os.path.join(UPDATE_STAGE_DIR, name)
+            _download_to(url, dest,
+                         progress_cb=lambda p: state.__setitem__("pct", p))
+            expected = None
+            if sums and sums.get("browser_download_url"):
+                try:
+                    sums_path = os.path.join(UPDATE_STAGE_DIR,
+                                             "SHA256SUMS.txt")
+                    _download_to(str(sums["browser_download_url"]), sums_path)
+                    with open(sums_path, encoding="utf-8",
+                              errors="replace") as f:
+                        expected = _expected_sha256(f.read(), name)
+                except Exception:
+                    logger.exception("SHA256SUMS download failed")
+            if expected and _sha256_of(dest) != expected:
+                raise RuntimeError("sha256 mismatch: %s" % name)
+            return dest
+
+        def poll():
+            if not self._ota_downloading:
+                return
+            if state["pct"] - state["shown"] >= 10:
+                state["shown"] = state["pct"]
+                self._ota_say(self.tr("ota_downloading",
+                                      n=tag.lstrip("vV"), pct=state["pct"]),
+                              auto_hide_ms=None)
+            self.root.after(600, poll)
+
+        def on_done(dest, err):
+            self._ota_downloading = False
+            self._update_busy = False
+            if err is not None:
+                logger.warning("Update download failed: %s", err)
+                if "sha256" in str(err):
+                    self._ota_say(self.tr("ota_verify_fail"),
+                                  auto_hide_ms=8000)
+                else:
+                    self._ota_say(self.tr("ota_dl_fail",
+                                          err=_short_err(err)),
+                                  auto_hide_ms=8000)
+                    self._on_ota_page()
+                return
+            self._ota_install(tag, dest)
+
+        self._ota_downloading = True
+        self._bg_call(work, on_done)
+        self.root.after(600, poll)
+
+    def _ota_install(self, tag, staged):
+        """写辅助脚本：等本进程退出 → 覆盖 exe → 重启（onefile 包）。"""
+        if self._dnd_active or self._quitting:
+            return                       # 免打扰/退出中不自动安装
+        target = os.path.abspath(sys.executable)
+        try:
+            helper = _write_update_helper(staged, target)
+            subprocess.Popen(["cmd", "/c", helper],
+                             creationflags=subprocess.CREATE_NO_WINDOW,
+                             close_fds=True)
+        except Exception as e:
+            logger.exception("Update helper launch failed: %s", e)
+            self._ota_say(self.tr("ota_dl_fail", err=_short_err(e)),
+                          auto_hide_ms=8000)
+            self._on_ota_page()
+            return
+        self._ota_say(self.tr("ota_restarting"), auto_hide_ms=4000)
+        self.root.after(1200, self._quit_for_update)
+
+    def _quit_for_update(self):
+        """不播再见动画：尽快退出，让辅助脚本能覆盖 exe。"""
+        self._quitting = True
+        self._ota_downloading = False
+        self._stop_hotkey_poll()
+        for job in (self.water_job, self.exercise_job, self.pomo_job,
+                    self._dnd_job, self._ota_job):
+            if job:
+                try:
+                    self.root.after_cancel(job)
+                except Exception:
+                    pass
+        if self.bubble is not None:
+            try:
+                self.bubble.hide()
+            except Exception:
+                pass
+            self.bubble = None
+        try:
+            self.root.destroy()
+        except Exception:
+            pass
+
     # ---------- 运行 ----------
     def quit(self):
         """播放当前皮肤的「再见」动作后退出；播放期间防重复触发。"""
@@ -2456,7 +2900,7 @@ class ClippyPet:
             self.bubble = None
         # 取消全部定时器，避免退出动画期间触发提醒/番茄钟回调
         for job in (self.water_job, self.exercise_job, self.pomo_job,
-                    self._dnd_job):
+                    self._dnd_job, self._ota_job):
             if job:
                 try:
                     self.root.after_cancel(job)
@@ -2479,6 +2923,7 @@ class ClippyPet:
         # 等窗口映射、位置生效后再弹欢迎气泡（否则 anchor 是 (0,0)，
         # 气泡会出现在屏幕左上角，与 clippy 相距甚远）
         self.root.after(600, self._greet)
+        self._schedule_auto_update(9000)   # OTA: 启动后稍候检查一次
         try:
             _diag("MAINLOOP-START")
         except Exception:
