@@ -243,16 +243,16 @@ class OptimizationTests(unittest.TestCase):
         class BuildComplete(Exception): pass
         def capture(*args,**kwargs):
             entries=kwargs["datas"]
-            self.assertEqual(len(entries),3)   # onefile 只内置默认皮肤 + clippy.ico
+            self.assertEqual(len(entries),13)  # 默认皮肤 + clippy.ico + 10 皮肤预览图
             for src,dst in entries:
                 self.assertTrue(Path(src).exists(),src)
-                if Path(src).name == "clippy.ico":
+                if Path(src).name == "clippy.ico" or "skin_thumbs" in Path(dst).parts:
                     continue
                 self.assertNotIn("skins",Path(dst).parts)
                 self.assertNotIn("dl",Path(dst).parts)
             raise BuildComplete()
         with self.assertRaises(BuildComplete):
-            exec(compile((base/"ClippyPet-v0.2.11.spec").read_text(encoding="utf-8"),"spec","exec"),
+            exec(compile((base/"ClippyPet-v0.2.12.spec").read_text(encoding="utf-8"),"spec","exec"),
                  {"SPECPATH":str(base),"Analysis":capture})
         for skin,_ in cp.SKINS:
             root=base/"assets"/skin

@@ -11,6 +11,11 @@ for skin in skin_ids:
     runtime_data.append((str(asset_root / skin / "animations.json"), "assets/" + skin))
     runtime_data.append((str(asset_root / skin / "frames"), "assets/" + skin + "/frames"))
 runtime_data.append((str(Path(SPECPATH) / "clippy.ico"), "."))
+# 未下载皮肤的真实外观预览图（右键菜单缩略图），全部内置
+for sid in ("clippy", "merlin", "genie", "bonzi", "peedy",
+            "rover", "links", "rocky", "f1", "genius"):
+    runtime_data.append((str(asset_root / "skin_thumbs" / (sid + ".png")),
+                         "assets/skin_thumbs"))
 
 a = Analysis(
     ['clippy_pet.py'],
@@ -31,7 +36,7 @@ exe = EXE(
     pyz,
     a.scripts,
     [],
-    name='ClippyPet-v0.2.11',
+    name='ClippyPet-v0.2.12',
     debug=False,
     bootloader_ignore_signals=False,
     strip=False,
@@ -49,5 +54,5 @@ coll = COLLECT(
     exe,
     a.binaries,
     a.datas,
-    name='ClippyPet-v0.2.11',
+    name='ClippyPet-v0.2.12',
 )

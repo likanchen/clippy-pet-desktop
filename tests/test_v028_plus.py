@@ -641,6 +641,30 @@ class SkinThumbTests(unittest.TestCase):
         self.assertNotEqual(im.tobytes(),
                             cp._placeholder_skin_thumb().tobytes())
 
+    def test_undownloaded_skin_shows_real_appearance(self):
+        """未下载皮肤用包内预览图显示真实外观，而不是下载箭头占位图。"""
+        with tempfile.TemporaryDirectory() as td:
+            # DATA_DIR 指向含 skin_thumbs 的目录；该 skin 无 animations.json
+            thumbs = os.path.join(td, "assets", "skin_thumbs")
+            os.makedirs(thumbs)
+            from PIL import Image, ImageDraw
+            src = Image.new("RGBA", (88, 66), (200, 30, 40, 255))
+            ImageDraw.Draw(src).ellipse((20, 10, 60, 50), fill=(255, 200, 0, 255))
+            src.save(os.path.join(thumbs, "rover.png"))
+            with patch.object(cp, "DATA_DIR", td), \
+                    patch.object(cp, "BASE", td), \
+                    patch.object(cp.sys, "frozen", True, create=True):
+                im = cp._skin_thumb_image("rover")
+        self.assertEqual(im.size, (44, 33))
+        # 应是真实外观预览（含黄/红），不是淡蓝下载占位图
+        rgba = im.convert("RGBA")
+        px = [rgba.getpixel((x, y))
+              for y in range(im.height) for x in range(im.width)]
+        self.assertTrue(any(p[0] > 150 and p[1] < 100 for p in px),
+                        "expected real skin colors, not download placeholder")
+        self.assertNotEqual(im.tobytes(),
+                            cp._placeholder_skin_thumb().tobytes())
+
 
 class SkinDownloadCompletionTests(unittest.TestCase):
     def test_success_shows_100pct_and_switches(self):
@@ -682,6 +706,227 @@ class SkinDownloadCompletionTests(unittest.TestCase):
         self.assertEqual(last.args[0], "skin_downloading")
         self.assertEqual(last.kwargs.get("auto_hide_ms"), 1500)
         self.assertEqual(x.tr.call_args_list[-1].kwargs.get("pct"), 100)
+
+
+class BubbleMenuTests(unittest.TestCase):
+    def _sections(self):
+        return [("Reminders", [("Water settings", "water"),
+                               ("Exercise settings", "exercise")]),
+                ("System", [("Updates", "update")])]
+
+    def test_menu_layout_and_render(self):
+        rows, body_h = cp._menu_layout(self._sections(), 240)
+        kinds = [r[0] for r in rows]
+        self.assertEqual(kinds.count("item"), 3)
+        self.assertEqual(kinds[-1], "close")
+        self.assertGreater(body_h, 150)
+        data = cp.render_menu_png(
+            240, body_h + 22, 240, body_h, "Settings", self._sections(),
+            "Close", "bottom", 120, accent=cp.OTA_ACCENT)
+        import base64, io
+        from PIL import Image
+        im = Image.open(io.BytesIO(base64.b64decode(data)))
+        self.assertEqual(im.size, (240, body_h + 22))
+        colors = im.convert("RGB").getcolors(maxcolors=1000000)
+        self.assertGreater(len(colors), 4)      # 实际画了内容
+
+    def test_input_bubble_render(self):
+        import base64, io
+        from PIL import Image
+        data = cp.render_input_png(360, 172, 360, 150, "Mirror",
+                                   "Mirror prefix", "OK", "Cancel",
+                                   "bottom", 180, accent=cp.OTA_ACCENT)
+        im = Image.open(io.BytesIO(base64.b64decode(data)))
+        self.assertEqual(im.size, (360, 172))
+
+    def test_plan_tail_bubble_virtual_desktop_offset(self):
+        # 宠物在副屏（虚拟桌面原点 1920,0）：气泡必须留在副屏内
+        bx, by, w2, h2, edge, tp, ox, oy = cp.plan_tail_bubble(
+            1920 + 500, 500, 100, 100, 240, 300,
+            vx=1920, vy=0, sw=1920, sh=1080)
+        self.assertGreaterEqual(bx, 1920 + 4)
+        self.assertLessEqual(bx + w2, 1920 + 1920 - 4)
+        self.assertGreaterEqual(by, 4)
+        self.assertGreaterEqual(tp, 30)
+
+    def test_settings_hub_is_bubble_menu(self):
+        x = pet()
+        x._tray_hidden = False
+        x.bubble = None
+        calls = {}
+
+        class FakeMenu:
+            def __init__(self, master, title, sections, **kw):
+                self.title = title
+                self.sections = sections
+                self.kw = kw
+                calls["menu"] = self
+
+            def hide(self):
+                pass
+
+        with patch.object(cp, "BubbleMenu", FakeMenu):
+            cp.ClippyPet._settings_hub(x)
+        self.assertIsInstance(x.bubble, FakeMenu)
+        keys = [k for _hdr, items in x.bubble.sections for _lbl, k in items]
+        self.assertIn("water", keys)
+        self.assertIn("hotkeys", keys)
+        self.assertIn("mirror", keys)
+        self.assertEqual(x._bubble_prio, 30)
+        x._water_settings = Mock()
+        cp.ClippyPet._on_settings_menu(x, "water")
+        x._water_settings.assert_called_once()
+
+    def test_entry_dialog_uses_bubble_input(self):
+        x = pet()
+        calls = {}
+
+        class FakeInput:
+            def __init__(self, *args, **kw):
+                calls["args"] = args
+                calls["kw"] = kw
+
+        with patch.object(cp, "BubbleInput", FakeInput):
+            cp.ClippyPet._entry_dialog(x, "Mirror", "https://x")
+        self.assertEqual(calls["kw"].get("value"), "https://x")
+        self.assertEqual(calls["kw"].get("label"), "mirror_label")
+        self.assertEqual(calls["kw"].get("on_ok"), x._set_mirror)
+
+
+class CancelReturnsToSettingsTests(unittest.TestCase):
+    def test_settings_dialog_cancel_invokes_callback(self):
+        d = cp.SettingsDialog.__new__(cp.SettingsDialog)
+        d.on_cancel = Mock()
+        d.destroy = Mock()
+        cp.SettingsDialog._cancel(d)
+        d.destroy.assert_called_once()
+        d.on_cancel.assert_called_once_with()
+
+    def test_bubble_input_cancel_invokes_callback(self):
+        d = cp.BubbleInput.__new__(cp.BubbleInput)
+        d.on_cancel = Mock()
+        d.destroy = Mock()
+        cp.BubbleInput._cancel(d)
+        d.destroy.assert_called_once()
+        d.on_cancel.assert_called_once_with()
+
+    def test_secondary_dialog_cancel_opens_settings_menu(self):
+        x = pet()
+        x._settings_hub = Mock()
+        calls = {}
+
+        class FakeDialog:
+            def __init__(self, *args, **kw):
+                calls["cancel"] = kw.get("on_cancel")
+
+        with patch.object(cp, "SettingsDialog", FakeDialog):
+            cp.ClippyPet._water_settings(x, from_menu=True)
+            self.assertTrue(callable(calls["cancel"]))
+            calls["cancel"]()
+        x._settings_hub.assert_called_once()
+        with patch.object(cp, "SettingsDialog", FakeDialog):
+            cp.ClippyPet._water_settings(x)
+        self.assertIsNone(calls["cancel"])
+
+    def test_mirror_cancel_returns_and_direct_has_none(self):
+        x = pet()
+        x._settings_hub = Mock()
+        calls = {}
+
+        class FakeInput:
+            def __init__(self, *args, **kw):
+                calls["cancel"] = kw.get("on_cancel")
+
+        with patch.object(cp, "BubbleInput", FakeInput):
+            cp.ClippyPet._mirror_settings(x, from_menu=True)
+            self.assertTrue(callable(calls["cancel"]))
+            calls["cancel"]()
+        x._settings_hub.assert_called_once()
+        with patch.object(cp, "BubbleInput", FakeInput):
+            cp.ClippyPet._mirror_settings(x)
+        self.assertIsNone(calls["cancel"])
+
+
+class TrayIconTests(unittest.TestCase):
+    def test_tray_icon_crops_padding_and_fills(self):
+        im = cp._tray_icon_image(64)
+        self.assertEqual(im.size, (64, 64))
+        bbox = im.getchannel("A").getbbox()
+        self.assertIsNotNone(bbox)
+        # 裁掉留白后角色应占满图标（旧版 resize 32 时只占约 64%）
+        w = bbox[2] - bbox[0]
+        h = bbox[3] - bbox[1]
+        self.assertGreater(w, 56)
+        self.assertGreater(h, 56)
+
+
+class HotkeyBubbleTests(unittest.TestCase):
+    def test_hotkey_bubble_render(self):
+        import base64, io
+        from PIL import Image
+        bw, bh, rows, edits, reset, close = cp._hotkey_layout(
+            cp.HOTKEY_ACTIONS, {})
+        data = cp.render_hotkeys_png(
+            bw + 22, bh, bw, bh, "Hotkeys", cp.HOTKEY_ACTIONS,
+            {a: a for a in cp.HOTKEY_ACTIONS}, {}, "",
+            "Reset", "Close", "Edit", "bottom", 200, accent=cp.OTA_ACCENT)
+        im = Image.open(io.BytesIO(base64.b64decode(data)))
+        self.assertEqual(im.size, (bw + 22, bh))
+        self.assertEqual(len(edits), len(cp.HOTKEY_ACTIONS))
+
+    def test_hotkey_settings_uses_bubble(self):
+        x = pet()
+        x._save_settings = Mock()
+        x._start_hotkeys = Mock()
+        calls = {}
+
+        class FakeBubble:
+            def __init__(self, *args, **kw):
+                calls["args"] = args
+                calls["kw"] = kw
+
+        with patch.object(cp, "BubbleHotkeys", FakeBubble):
+            cp.ClippyPet._hotkey_settings(x, from_menu=True)
+        self.assertIn("hide_cb", calls["kw"])
+        self.assertEqual(x._bubble_prio, 30)
+        self.assertIsInstance(x.bubble, FakeBubble)
+        # 取消/关闭回调会在关闭后回到设置菜单
+        x._settings_hub = Mock()
+        calls["args"][8]()   # on_close positional arg
+        x._settings_hub.assert_called_once()
+
+
+class GreenFringeTests(unittest.TestCase):
+    def test_remove_green_fringe_clears_chroma_pixels(self):
+        from PIL import Image
+        im = Image.new("RGBA", (4, 4), (255, 0, 255, 255))
+        im.putpixel((0, 0), (192, 220, 192, 255))   # 淡绿残留
+        im.putpixel((1, 0), (0, 128, 0, 255))       # 深绿残留
+        im.putpixel((2, 0), (220, 180, 50, 255))    # 黄褐色（rover 本体）
+        out = cp._remove_green_fringe(im)
+        self.assertEqual(out.getpixel((0, 0))[3], 0)
+        self.assertEqual(out.getpixel((1, 0))[3], 0)
+        self.assertEqual(out.getpixel((2, 0))[3], 255)
+
+    def test_rover_source_frames_have_no_green_opaque_pixels(self):
+        import glob
+        from PIL import Image
+        base = Path(__file__).resolve().parents[1]
+        files = glob.glob(str(base / "assets" / "rover" / "frames" / "*.png"))
+        self.assertTrue(files)
+        bad = []
+        for p in files:
+            im = Image.open(p).convert("RGBA")
+            px = im.load()
+            for y in range(im.height):
+                for x in range(im.width):
+                    r, g, b, a = px[x, y]
+                    if a > 0 and g > r + 20 and g > b + 20:
+                        bad.append((p, x, y))
+                        break
+                if bad:
+                    break
+        self.assertEqual(bad, [], "rover source frames still have green pixels")
 
 
 if __name__ == "__main__":

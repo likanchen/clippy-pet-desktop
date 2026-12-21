@@ -128,7 +128,7 @@ DEFAULT_SETTINGS_FILE = os.path.join(USER_DATA_DIR, "settings.json")
 LEGACY_SETTINGS_FILE = DEFAULT_SETTINGS_FILE
 
 # ---------------- OTA 更新（GitHub Releases） ----------------
-APP_VERSION = "0.2.11"
+APP_VERSION = "0.2.12"
 clippy_ota.USER_AGENT = "ClippyPet/%s" % APP_VERSION
 GITHUB_REPO = "likanchen/clippy-pet-desktop"
 GITHUB_API_LATEST = "https://api.github.com/repos/%s/releases/latest" % GITHUB_REPO
@@ -611,6 +611,56 @@ def _install_skin_zip(zip_path, sid, expected=None):
     return real
 
 
+def _tray_icon_image(size=64):
+    """托盘图标：裁掉 clippy.ico 四周的透明留白再放大，让角色占满图标，
+    系统托盘里明显更大更清晰；返回 RGBA PIL Image。"""
+    from PIL import Image as _Image
+    im = None
+    try:
+        with _Image.open(os.path.join(DATA_DIR, "clippy.ico")) as ico:
+            try:
+                im = ico.ico.getimage((64, 64)).convert("RGBA")
+            except Exception:
+                im = ico.convert("RGBA").resize((64, 64), _Image.LANCZOS)
+    except Exception:
+        pass
+    if im is None:
+        return _Image.new("RGBA", (size, size), (37, 116, 214, 255))
+    bbox = im.getchannel("A").getbbox()
+    if bbox:
+        pad = 1
+        bbox = (max(0, bbox[0] - pad), max(0, bbox[1] - pad),
+                min(im.width, bbox[2] + pad), min(im.height, bbox[3] + pad))
+        im = im.crop(bbox)
+    # 居中补成正方形，避免拉伸变形
+    side = max(im.size)
+    square = _Image.new("RGBA", (side, side), (0, 0, 0, 0))
+    square.alpha_composite(im, ((side - im.width) // 2,
+                                (side - im.height) // 2))
+    return square.resize((size, size), _Image.LANCZOS)
+
+
+def _remove_green_fringe(im):
+    """去掉绿幕素材（rover）残留的绿色像素：这类帧的透明像素 RGB 是
+    (0,224,0)，部分边缘像素被误标为不透明且带淡绿（如 (192,220,192)），
+    缩放/二值化后会表现为「绿边」。只处理「绿色明显主导」的不透明像素
+    （rover 是黄褐色的狗，不含绿色本体；洋红/青色幕皮肤不受影响）。
+    """
+    try:
+        px = im.load()
+        w, h = im.size
+        changed = False
+        for y in range(h):
+            for x in range(w):
+                r, g, b, a = px[x, y]
+                if a > 0 and g > r + 20 and g > b + 20:
+                    px[x, y] = (r, g, b, 0)
+                    changed = True
+        return im if changed else im
+    except Exception:
+        return im
+
+
 def _placeholder_skin_thumb(size=(44, 33)):
     """未下载/加载失败皮肤的占位缩略图：淡蓝圆角底 + 下载箭头。"""
     w, h = size
@@ -628,7 +678,10 @@ def _placeholder_skin_thumb(size=(44, 33)):
 
 
 def _skin_thumb_image(sid, size=(44, 33)):
-    """皮肤缩略图 PIL 图像；未下载或加载失败返回可见的下载占位图。"""
+    """皮肤缩略图 PIL 图像。
+    优先用已下载/内置皮肤的真实首帧；皮肤未下载时退回包内随程序分发的
+    `assets/skin_thumbs/<sid>.png` 预览图——右键菜单始终显示该皮肤的真实外观，
+    让人一眼看到下载的是什么；只有连预览图都缺失时才用下载占位图。"""
     try:
         sdir = _resolve_skin_dir(sid)
         with open(os.path.join(sdir, "animations.json"),
@@ -644,7 +697,18 @@ def _skin_thumb_image(sid, size=(44, 33)):
         with Image.open(os.path.join(sdir, "frames", key + ".png")) as src:
             im = src.convert("RGBA")
     except Exception:
-        return _placeholder_skin_thumb(size)
+        # 未下载皮肤：用包内真实外观预览图（单文件 onefile 也内置）
+        try:
+            with Image.open(os.path.join(DATA_DIR, "assets", "skin_thumbs",
+                                         sid + ".png")) as src:
+                im = src.convert("RGBA")
+        except Exception:
+            try:
+                with Image.open(os.path.join(BASE, "assets", "skin_thumbs",
+                                             sid + ".png")) as src:
+                    im = src.convert("RGBA")
+            except Exception:
+                return _placeholder_skin_thumb(size)
     iw, ih = im.size
     scale = min(size[0] / iw, size[1] / ih)
     nw = max(1, int(iw * scale))
@@ -1032,6 +1096,7 @@ TR = {
         "hotkey_need_mod": "快捷键至少需要 Ctrl / Shift / Alt 之一",
         "hotkey_conflict": "该组合键已被「{n}」使用",
         "tray_toggle": "显示/隐藏 Clippy",
+        "mirror_label": "镜像前缀（留空则清除）",
     },
     "en": {
         "bubble_title": "Clippy Assistant",
@@ -1223,6 +1288,7 @@ TR = {
         "hotkey_need_mod": "A hotkey needs at least one of Ctrl / Shift / Alt",
         "hotkey_conflict": "Already used by {n}",
         "tray_toggle": "Show/hide Clippy",
+        "mirror_label": "Mirror prefix (empty to clear)",
     },
 }
 
@@ -1349,24 +1415,8 @@ class SpeechBubble(tk.Toplevel):
             cx, cy = anchor
         else:
             cx, cy = vx + sw - cw - 40, vy + sh - ch - 40
-        side, bx, by = _pick_side(cx, cy, cw, ch, sw, sh,
-                                  body_w + TAIL_LEN, body_h + TAIL_LEN, vx, vy)
-        if side == "top":
-            edge, ox, oy, w2, h2 = "bottom", 0, 0, body_w, body_h + TAIL_LEN
-        elif side == "bottom":
-            edge, ox, oy, w2, h2 = "top", 0, TAIL_LEN, body_w, body_h + TAIL_LEN
-        elif side == "left":
-            edge, ox, oy, w2, h2 = "right", 0, 0, body_w + TAIL_LEN, body_h
-        else:
-            edge, ox, oy, w2, h2 = "left", TAIL_LEN, 0, body_w + TAIL_LEN, body_h
-        bx = max(4, min(bx, sw - w2 - 4))
-        by = max(4, min(by, sh - h2 - 4))
-        if edge in ("bottom", "top"):
-            tp = cx + cw // 2 - bx
-            tp = max(30, min(tp, w2 - 30))
-        else:
-            tp = cy + ch // 2 - by
-            tp = max(30, min(tp, h2 - 30))
+        bx, by, w2, h2, edge, tp, ox, oy = plan_tail_bubble(
+            cx, cy, cw, ch, body_w, body_h, vx, vy, sw, sh)
         self._ox, self._oy = ox, oy
         self._body_w, self._body_h = body_w, body_h
         self._tail_edge, self._tail_pos = edge, tp
@@ -1702,6 +1752,35 @@ def _pick_side(cx, cy, cw, ch, sw, sh, w, h, vx=0, vy=0):
     return side, bx, by
 
 
+def plan_tail_bubble(cx, cy, cw, ch, body_w, body_h, vx=None, vy=None,
+                     sw=None, sh=None):
+    """通用「带尾巴气泡」摆放：气泡紧贴宠物对应边，尾巴尖正对宠物中心。
+    返回 (bx, by, w2, h2, edge, tail_pos, ox, oy)；edge 是尾巴所在边
+    （bottom 表示气泡在宠物上方），ox/oy 为尾巴占位偏移。"""
+    if vx is None:
+        vx, vy, sw, sh = _virtual_screen()
+    side, bx, by = _pick_side(
+        cx, cy, cw, ch, sw, sh,
+        body_w + TAIL_LEN, body_h + TAIL_LEN, vx, vy)
+    if side == "top":
+        edge, ox, oy, w2, h2 = "bottom", 0, 0, body_w, body_h + TAIL_LEN
+    elif side == "bottom":
+        edge, ox, oy, w2, h2 = "top", 0, TAIL_LEN, body_w, body_h + TAIL_LEN
+    elif side == "left":
+        edge, ox, oy, w2, h2 = "right", 0, 0, body_w + TAIL_LEN, body_h
+    else:
+        edge, ox, oy, w2, h2 = "left", TAIL_LEN, 0, body_w + TAIL_LEN, body_h
+    bx = max(vx + 4, min(bx, vx + sw - w2 - 4))
+    by = max(vy + 4, min(by, vy + sh - h2 - 4))
+    if edge in ("bottom", "top"):
+        tp = cx + cw // 2 - bx
+        tp = max(30, min(tp, w2 - 30))
+    else:
+        tp = cy + ch // 2 - by
+        tp = max(30, min(tp, h2 - 30))
+    return bx, by, w2, h2, edge, tp, ox, oy
+
+
 def plan_bubble_placement(cx, cy, cw, ch, sw, sh):
     """带尾巴设置气泡的摆放：方位由 _pick_side 统一决策，
     再细化尾巴几何——尾巴尖紧贴 Clippy 对应边，正对 Clippy 中心。
@@ -1735,6 +1814,547 @@ def plan_bubble_placement(cx, cy, cw, ch, sw, sh):
     return bx, by, w2, h2, edge, tp
 
 
+def _menu_layout(sections, body_w=0):
+    """计算设置气泡菜单行位置。rows: (kind, text, key, y)，kind=header/item/close。"""
+    rows = []
+    y = 40
+    for header, items in sections:
+        if header:
+            rows.append(("header", header, "", y))
+            y += 22
+        for label, key in items:
+            rows.append(("item", label, key, y))
+            y += 30
+        y += 4
+    close_y = y + 2
+    rows.append(("close", "", "", close_y))
+    return rows, close_y + 24 + 12
+
+
+def render_menu_png(w, h, body_w, body_h, title, sections, close_label,
+                    tail_edge, tail_pos, accent=None):
+    """渲染设置气泡菜单（竖直列表）：与 SpeechBubble 同一套淡黄气泡+尾巴风格。"""
+    CREAM = (247, 247, 200)
+    BLACK = (16, 16, 16)
+    img = Image.new("RGB", (w, h), MAGENTA)
+    d = ImageDraw.Draw(img)
+    f_title = _load_font(12)
+    f_head = _load_font(10)
+    f_item = _load_font(11)
+    f_btn = _load_font(11)
+    ox = TAIL_LEN if tail_edge == "left" else 0
+    oy = TAIL_LEN if tail_edge == "top" else 0
+    tp = tail_pos
+    d.rounded_rectangle([4 + ox, 4 + oy, body_w - 4 + ox, body_h - 4 + oy],
+                        radius=16, fill=CREAM, outline=BLACK, width=2)
+    if tail_edge == "bottom":
+        tri = [(tp - 13, body_h - 4 + oy), (tp + 13, body_h - 4 + oy),
+               (tp, body_h - 4 + oy + TAIL_LEN)]
+    elif tail_edge == "top":
+        tri = [(tp - 13, 4 + oy), (tp + 13, 4 + oy), (tp, 4 + oy - TAIL_LEN)]
+    elif tail_edge == "left":
+        tri = [(4 + ox, tp - 13), (4 + ox, tp + 13), (4 + ox - TAIL_LEN, tp)]
+    else:
+        tri = [(body_w - 4 + ox, tp - 13), (body_w - 4 + ox, tp + 13),
+               (body_w - 4 + ox + TAIL_LEN, tp)]
+    d.polygon(tri, fill=CREAM)
+    d.line([tri[0], tri[1]], fill=CREAM, width=3)
+    d.line([tri[0], tri[2]], fill=BLACK, width=2)
+    d.line([tri[1], tri[2]], fill=BLACK, width=2)
+    title_color = accent if accent else (64, 64, 64)
+    d.text((18 + ox, 13 + oy), title, font=f_title, fill=title_color)
+    if accent:
+        tw = f_title.getlength(title)
+        d.line([(18 + ox, 30 + oy), (18 + ox + tw, 30 + oy)],
+               fill=accent, width=2)
+    cx0 = body_w - 22 + ox
+    cy0 = 15 + oy
+    d.line([(cx0, cy0), (cx0 + 10, cy0 + 10)], fill=(128, 128, 128), width=1)
+    d.line([(cx0 + 10, cy0), (cx0, cy0 + 10)], fill=(128, 128, 128), width=1)
+    rows, _ = _menu_layout(sections, body_w)
+    for kind, text, _key, y in rows:
+        if kind == "header":
+            d.text((18 + ox, y + oy), text, font=f_head, fill=(96, 96, 96))
+        elif kind == "item":
+            x1, x2 = 14 + ox, body_w - 14 + ox
+            y1, y2 = y + oy, y + oy + 24
+            d.rounded_rectangle([x1, y1, x2, y2], radius=6,
+                                fill=(235, 235, 235), outline=(90, 90, 90),
+                                width=1)
+            d.line([(x1 + 3, y1 + 1), (x2 - 3, y1 + 1)], fill=(255, 255, 255))
+            bb = d.textbbox((0, 0), text, font=f_item)
+            th = bb[3] - bb[1]
+            d.text((x1 + 10, (y1 + y2) / 2 - th / 2 - bb[1]), text,
+                   font=f_item, fill=BLACK)
+        elif kind == "close":
+            y1 = y + oy
+            _draw_button(d, body_w // 2 - 40 + ox, y1,
+                         body_w // 2 + 40 + ox, y1 + 24, close_label, f_btn)
+    _punch_transparent(img, [4 + ox, 4 + oy, body_w - 4 + ox, body_h - 4 + oy], tri)
+    buf = io.BytesIO()
+    img.save(buf, format="PNG")
+    return base64.b64encode(buf.getvalue()).decode("ascii")
+
+
+class BubbleMenu(tk.Toplevel):
+    """Cliproxy 风格气泡菜单：气泡贴在宠物旁，竖排设置项；点选项后关闭菜单，
+    对应的设置气泡/对话框仍以同一宠物为锚点弹出，二者不再脱节。"""
+    BG = "#FF00FF"
+
+    def __init__(self, master, title, sections, on_action, hide_cb,
+                 anchor=None, close_label="Close", accent=None):
+        super().__init__(master)
+        self.on_action = on_action
+        self.hide_cb = hide_cb
+        self.overrideredirect(True)
+        self.attributes("-topmost", True)
+        try:
+            self.attributes("-transparentcolor", "magenta")
+        except tk.TclError:
+            pass
+        self.configure(bg=self.BG)
+        f_text = _load_font(11)
+        texts = [title, close_label or "Close"]
+        for header, items in sections:
+            if header:
+                texts.append(header)
+            texts.extend(lbl for lbl, _k in items)
+        max_w = max((f_text.getlength(t) for t in texts), default=160)
+        body_w = max(220, min(int(max_w) + 48, 320))
+        rows, body_h = _menu_layout(sections, body_w)
+        vx, vy, sw, sh = _virtual_screen()
+        cw = master.winfo_width() or 248
+        ch = master.winfo_height() or 186
+        if anchor:
+            cx, cy = anchor
+        else:
+            cx, cy = vx + sw - cw - 40, vy + sh - ch - 40
+        bx, by, w2, h2, edge, tp, ox, oy = plan_tail_bubble(
+            cx, cy, cw, ch, body_w, body_h, vx, vy, sw, sh)
+        self._ox, self._oy = ox, oy
+        self._photo = tk.PhotoImage(
+            master=self,
+            data=render_menu_png(w2, h2, body_w, body_h, title, sections,
+                                 close_label, edge, tp, accent=accent))
+        cv = tk.Canvas(self, width=w2, height=h2, bg=self.BG,
+                       highlightthickness=0, bd=0)
+        cv.pack()
+        self._cv = cv
+        self._img = cv.create_image(w2 // 2, h2 // 2, image=self._photo)
+        self._hits = []
+        for kind, _text, key, y in rows:
+            if kind == "item":
+                self._hits.append(((14 + ox, y + oy, body_w - 14 + ox,
+                                    y + oy + 24), key))
+            elif kind == "close":
+                self._hits.append(((body_w // 2 - 40 + ox, y + oy,
+                                    body_w // 2 + 40 + ox, y + oy + 24), None))
+        self._close_rect = (body_w - 36 + ox, 8 + oy, body_w - 8 + ox, 30 + oy)
+        cv.bind("<Button-1>", self._on_click)
+        cv.bind("<Motion>", self._on_motion)
+        self.geometry(f"+{bx}+{by}")
+
+    @staticmethod
+    def _in(px, py, rect):
+        x1, y1, x2, y2 = rect
+        return x1 <= px <= x2 and y1 <= py <= y2
+
+    def _on_click(self, e):
+        for rect, key in self._hits:
+            if self._in(e.x, e.y, rect):
+                self.hide()
+                if key is not None and callable(self.on_action):
+                    self.on_action(key)
+                return
+        if self._in(e.x, e.y, self._close_rect):
+            self.hide()
+
+    def _on_motion(self, e):
+        over = any(self._in(e.x, e.y, r) for r, _k in self._hits) or \
+            self._in(e.x, e.y, self._close_rect)
+        self._cv.config(cursor="hand2" if over else "")
+
+    def hide(self):
+        try:
+            if callable(self.hide_cb):
+                self.hide_cb()
+            self.destroy()
+        except Exception:
+            pass
+
+
+def render_input_png(w, h, body_w, body_h, title, label, ok_text, cancel_text,
+                     tail_edge, tail_pos, accent=None):
+    """渲染气泡式单行文本输入对话框（镜像前缀等）。"""
+    CREAM = (247, 247, 200)
+    BLACK = (16, 16, 16)
+    img = Image.new("RGB", (w, h), MAGENTA)
+    d = ImageDraw.Draw(img)
+    f_title = _load_font(12)
+    f_body = _load_font(11)
+    f_btn = _load_font(11)
+    ox = TAIL_LEN if tail_edge == "left" else 0
+    oy = TAIL_LEN if tail_edge == "top" else 0
+    tp = tail_pos
+    d.rounded_rectangle([4 + ox, 4 + oy, body_w - 4 + ox, body_h - 4 + oy],
+                        radius=16, fill=CREAM, outline=BLACK, width=2)
+    if tail_edge == "bottom":
+        tri = [(tp - 13, body_h - 4 + oy), (tp + 13, body_h - 4 + oy),
+               (tp, body_h - 4 + oy + TAIL_LEN)]
+    elif tail_edge == "top":
+        tri = [(tp - 13, 4 + oy), (tp + 13, 4 + oy), (tp, 4 + oy - TAIL_LEN)]
+    elif tail_edge == "left":
+        tri = [(4 + ox, tp - 13), (4 + ox, tp + 13), (4 + ox - TAIL_LEN, tp)]
+    else:
+        tri = [(body_w - 4 + ox, tp - 13), (body_w - 4 + ox, tp + 13),
+               (body_w - 4 + ox + TAIL_LEN, tp)]
+    d.polygon(tri, fill=CREAM)
+    d.line([tri[0], tri[1]], fill=CREAM, width=3)
+    d.line([tri[0], tri[2]], fill=BLACK, width=2)
+    d.line([tri[1], tri[2]], fill=BLACK, width=2)
+    title_color = accent if accent else (64, 64, 64)
+    d.text((18 + ox, 13 + oy), title, font=f_title, fill=title_color)
+    if accent:
+        tw = f_title.getlength(title)
+        d.line([(18 + ox, 30 + oy), (18 + ox + tw, 30 + oy)],
+               fill=accent, width=2)
+    cx0 = body_w - 28 + ox
+    cy0 = 15 + oy
+    d.line([(cx0, cy0), (cx0 + 10, cy0 + 10)], fill=(128, 128, 128), width=1)
+    d.line([(cx0 + 10, cy0), (cx0, cy0 + 10)], fill=(128, 128, 128), width=1)
+    d.text((20 + ox, 45 + oy), label, font=f_body, fill=(26, 26, 26))
+    d.rectangle([20 + ox, 64 + oy, body_w - 20 + ox, 92 + oy],
+                fill=(255, 255, 255), outline=(128, 128, 128))
+    x0 = body_w // 2 - 76 + ox
+    by0 = body_h - 36 + oy
+    _draw_button(d, x0, by0, x0 + 68, by0 + 24, ok_text, f_btn)
+    _draw_button(d, x0 + 84, by0, x0 + 152, by0 + 24, cancel_text, f_btn)
+    _punch_transparent(img, [4 + ox, 4 + oy, body_w - 4 + ox, body_h - 4 + oy], tri)
+    buf = io.BytesIO()
+    img.save(buf, format="PNG")
+    return base64.b64encode(buf.getvalue()).decode("ascii")
+
+
+class BubbleInput(tk.Toplevel):
+    """气泡式单行文本输入对话框（镜像设置等），锚定在宠物旁。"""
+    BG = "#FF00FF"
+
+    def __init__(self, master, title, label, value, ok_text, cancel_text,
+                 on_ok, clippy_pos, accent=None, on_cancel=None, hide_cb=None):
+        super().__init__(master)
+        self.on_ok = on_ok
+        self.on_cancel = on_cancel
+        self._hide_cb = hide_cb
+        self.overrideredirect(True)
+        self.attributes("-topmost", True)
+        try:
+            self.attributes("-transparentcolor", "magenta")
+        except tk.TclError:
+            pass
+        self.configure(bg=self.BG)
+        body_w, body_h = 360, 150
+        cx, cy = clippy_pos
+        vx, vy, sw, sh = _virtual_screen()
+        cw = self.master.winfo_width() or 248
+        ch = self.master.winfo_height() or 186
+        bx, by, W, H, edge, tp, ox, oy = plan_tail_bubble(
+            cx, cy, cw, ch, body_w, body_h, vx, vy, sw, sh)
+        self._ox, self._oy = ox, oy
+        self._photo = tk.PhotoImage(
+            master=self,
+            data=render_input_png(W, H, body_w, body_h, title, label,
+                                  ok_text, cancel_text, edge, tp, accent=accent))
+        cv = tk.Canvas(self, width=W, height=H, bg=self.BG,
+                       highlightthickness=0, bd=0)
+        cv.pack()
+        self._cv = cv
+        cv.create_image(W // 2, H // 2, image=self._photo)
+        self.var = tk.StringVar(value=value or "")
+        ent = tk.Entry(self, textvariable=self.var, bd=0, relief="flat",
+                       bg="#FFFFFF", highlightthickness=0, fg="#111111",
+                       font=("Microsoft YaHei UI", 10))
+        cv.create_window(22 + ox, 66 + oy, anchor="nw", width=body_w - 44,
+                         height=24, window=ent)
+        self._ent = ent
+        x0 = body_w // 2 - 76 + ox
+        by0 = body_h - 36 + oy
+        self._hit_ok = (x0, by0, x0 + 68, by0 + 24)
+        self._hit_cancel = (x0 + 84, by0, x0 + 152, by0 + 24)
+        self._hit_close = (body_w - 36 + ox, 8 + oy, body_w - 8 + ox, 30 + oy)
+        cv.bind("<Button-1>", self._on_click)
+        cv.bind("<Motion>", self._on_motion)
+        self.geometry(f"+{bx}+{by}")
+        self.bind("<Return>", lambda _e: self._ok())
+        self.bind("<Escape>", lambda _e: self.destroy())
+        self.grab_set()
+        self.focus_force()
+        ent.focus_set()
+
+    @staticmethod
+    def _in_rect(px, py, rect):
+        x1, y1, x2, y2 = rect
+        return x1 <= px <= x2 and y1 <= py <= y2
+
+    def _on_click(self, e):
+        if self._in_rect(e.x, e.y, self._hit_ok):
+            self._ok()
+        elif (self._in_rect(e.x, e.y, self._hit_cancel)
+              or self._in_rect(e.x, e.y, self._hit_close)):
+            self._cancel()
+
+    def _on_motion(self, e):
+        over = (self._in_rect(e.x, e.y, self._hit_ok)
+                or self._in_rect(e.x, e.y, self._hit_cancel)
+                or self._in_rect(e.x, e.y, self._hit_close))
+        self._cv.config(cursor="hand2" if over else "")
+
+    def _ok(self):
+        val = self.var.get().strip()
+        cb = self.on_ok
+        self.destroy()
+        if callable(getattr(self, "_hide_cb", None)):
+            self._hide_cb()
+        if cb:
+            cb(val)
+
+    def _cancel(self):
+        cb = getattr(self, "on_cancel", None)
+        self.destroy()
+        if callable(getattr(self, "_hide_cb", None)):
+            self._hide_cb()
+        if cb:
+            cb()
+
+
+HOTKEY_ROW_H = 28
+HOTKEY_ROWS_Y = 44
+HOTKEY_STATUS_Y = 218
+HOTKEY_BTN_Y = 242
+
+
+def _hotkey_layout(actions, labels):
+    """返回 (body_w, body_h, rows, edit_rects, reset_rect, close_rect)。"""
+    body_w = 420
+    body_h = HOTKEY_BTN_Y + 24 + 12
+    rows = []
+    edit_rects = []
+    for i, action in enumerate(actions):
+        y = HOTKEY_ROWS_Y + i * HOTKEY_ROW_H
+        rows.append((action, y))
+        edit_rects.append((300, y - 3, 360, y + 21))
+    reset_rect = (110, HOTKEY_BTN_Y, 210, HOTKEY_BTN_Y + 24)
+    close_rect = (230, HOTKEY_BTN_Y, 310, HOTKEY_BTN_Y + 24)
+    return body_w, body_h, rows, edit_rects, reset_rect, close_rect
+
+
+def render_hotkeys_png(w, h, body_w, body_h, title, actions, labels,
+                       combos, status, reset_text, close_text, edit_text,
+                       tail_edge, tail_pos, accent=None):
+    """渲染快捷键设置气泡：与消息/设置气泡同一套淡黄风格 + 尾巴。"""
+    CREAM = (247, 247, 200)
+    BLACK = (16, 16, 16)
+    img = Image.new("RGB", (w, h), MAGENTA)
+    d = ImageDraw.Draw(img)
+    f_title = _load_font(12)
+    f_body = _load_font(11)
+    f_btn = _load_font(10)
+    ox = TAIL_LEN if tail_edge == "left" else 0
+    oy = TAIL_LEN if tail_edge == "top" else 0
+    tp = tail_pos
+    d.rounded_rectangle([4 + ox, 4 + oy, body_w - 4 + ox, body_h - 4 + oy],
+                        radius=16, fill=CREAM, outline=BLACK, width=2)
+    if tail_edge == "bottom":
+        tri = [(tp - 13, body_h - 4 + oy), (tp + 13, body_h - 4 + oy),
+               (tp, body_h - 4 + oy + TAIL_LEN)]
+    elif tail_edge == "top":
+        tri = [(tp - 13, 4 + oy), (tp + 13, 4 + oy), (tp, 4 + oy - TAIL_LEN)]
+    elif tail_edge == "left":
+        tri = [(4 + ox, tp - 13), (4 + ox, tp + 13), (4 + ox - TAIL_LEN, tp)]
+    else:
+        tri = [(body_w - 4 + ox, tp - 13), (body_w - 4 + ox, tp + 13),
+               (body_w - 4 + ox + TAIL_LEN, tp)]
+    d.polygon(tri, fill=CREAM)
+    d.line([tri[0], tri[1]], fill=CREAM, width=3)
+    d.line([tri[0], tri[2]], fill=BLACK, width=2)
+    d.line([tri[1], tri[2]], fill=BLACK, width=2)
+    color = accent if accent else (64, 64, 64)
+    d.text((18 + ox, 13 + oy), title, font=f_title, fill=color)
+    if accent:
+        tw = f_title.getlength(title)
+        d.line([(18 + ox, 30 + oy), (18 + ox + tw, 30 + oy)],
+               fill=accent, width=2)
+    cx0 = body_w - 28 + ox
+    cy0 = 14 + oy
+    d.line([(cx0, cy0), (cx0 + 10, cy0 + 10)], fill=(128, 128, 128), width=1)
+    d.line([(cx0 + 10, cy0), (cx0, cy0 + 10)], fill=(128, 128, 128), width=1)
+    _bw, _bh, rows, edits, reset, close = _hotkey_layout(actions, labels)
+    for (action, y), rect in zip(rows, edits):
+        d.text((18 + ox, y + oy), labels.get(action, action),
+               font=f_body, fill=BLACK)
+        _draw_button(d, rect[0] + ox, rect[1] + oy,
+                     rect[2] + ox, rect[3] + oy, edit_text, f_btn)
+    if status:
+        d.text((18 + ox, HOTKEY_STATUS_Y + oy), status,
+               font=f_body, fill=(176, 0, 32))
+    _draw_button(d, reset[0] + ox, reset[1] + oy,
+                 reset[2] + ox, reset[3] + oy, reset_text, f_btn)
+    _draw_button(d, close[0] + ox, close[1] + oy,
+                 close[2] + ox, close[3] + oy, close_text, f_btn)
+    _punch_transparent(img, [4 + ox, 4 + oy, body_w - 4 + ox, body_h - 4 + oy], tri)
+    buf = io.BytesIO()
+    img.save(buf, format="PNG")
+    return base64.b64encode(buf.getvalue()).decode("ascii")
+
+
+class BubbleHotkeys(tk.Toplevel):
+    """快捷键设置气泡：与消息气泡/设置气泡统一风格，尾巴指向宠物。"""
+    BG = "#FF00FF"
+
+    def __init__(self, master, title, actions, labels, combos,
+                 clippy_pos, texts, on_change, on_close,
+                 on_reset=None, hide_cb=None):
+        super().__init__(master)
+        self._actions = actions
+        self._labels = labels
+        self._combos = combos
+        self._texts = texts
+        self._on_change = on_change
+        self._on_close = on_close
+        self._on_reset = on_reset
+        self._hide_cb = hide_cb
+        self._capturing = None
+        self.overrideredirect(True)
+        self.attributes("-topmost", True)
+        try:
+            self.attributes("-transparentcolor", "magenta")
+        except tk.TclError:
+            pass
+        self.configure(bg=self.BG)
+        body_w, body_h, rows, edits, reset, close = _hotkey_layout(
+            actions, labels)
+        cx, cy = clippy_pos
+        vx, vy, sw, sh = _virtual_screen()
+        cw = master.winfo_width() or 248
+        ch = master.winfo_height() or 186
+        bx, by, W, H, edge, tp, ox, oy = plan_tail_bubble(
+            cx, cy, cw, ch, body_w, body_h, vx, vy, sw, sh)
+        self._ox, self._oy = ox, oy
+        self._frame = (body_w, body_h, W, H, edge, tp, ox, oy)
+        self._photo = tk.PhotoImage(
+            master=self,
+            data=self._render(""))
+        cv = tk.Canvas(self, width=W, height=H, bg=self.BG,
+                       highlightthickness=0, bd=0)
+        cv.pack()
+        self._cv = cv
+        self._img = cv.create_image(W // 2, H // 2, image=self._photo)
+        # 动态文字：快捷键组合 + 状态，用 Tk Label 叠在渲染气泡上
+        self._combo_labels = {}
+        for action, y in rows:
+            lbl = tk.Label(self, text="", bg="#F7F7C8", fg="#111111",
+                           bd=0, width=18, anchor="w",
+                           font=("Consolas", 10))
+            cv.create_window(150 + ox, y + oy, anchor="nw", window=lbl)
+            self._combo_labels[action] = lbl
+        self._status = tk.StringVar(value="")
+        st = tk.Label(self, textvariable=self._status, bg="#F7F7C8",
+                      fg="#B00020", bd=0, anchor="w", width=44)
+        cv.create_window(18 + ox, HOTKEY_STATUS_Y + oy, anchor="nw", window=st)
+        shift = lambda r: (r[0] + ox, r[1] + oy, r[2] + ox, r[3] + oy)
+        self._hits = [(shift(r), "edit:" + a)
+                      for (a, _y), r in zip(rows, edits)]
+        self._hits += [(shift(reset), "reset"), (shift(close), "close")]
+        self._close_rect = (body_w - 36 + ox, 8 + oy, body_w - 8 + ox, 30 + oy)
+        cv.bind("<Button-1>", self._on_click)
+        cv.bind("<Motion>", self._on_motion)
+        self.geometry(f"+{bx}+{by}")
+        self._refresh()
+        self.bind("<Escape>", lambda _e: self._close())
+        self.bind("<KeyPress>", self._on_key)
+        self.focus_force()
+
+    def _render(self, status):
+        bw, bh, W, H, edge, tp, ox, oy = self._frame
+        return render_hotkeys_png(
+            W, H, bw, bh, self._texts.get("title", "Hotkeys"),
+            self._actions, self._labels, self._combos, status,
+            self._texts.get("reset", "Reset"), self._texts.get("close", "Close"),
+            self._texts.get("edit", "Edit"), edge, tp, accent=OTA_ACCENT)
+
+    def _refresh(self):
+        def fmt(combo):
+            return "+".join(list(combo.get("mods", [])) + [combo.get("key", "")])
+        for a, lbl in self._combo_labels.items():
+            lbl.configure(text=fmt(self._combos.get(a, {})))
+        self._status.set("")
+        self._photo.configure(data=self._render(""))
+
+    def _set_status(self, text):
+        self._status.set(text)
+
+    def _on_key(self, e):
+        if not self._capturing:
+            return "break"
+        keysym = str(e.keysym)
+        if keysym in ("Shift_L", "Shift_R", "Control_L", "Control_R",
+                      "Alt_L", "Alt_R", "Win_L", "Win_R",
+                      "Super_L", "Super_R"):
+            return "break"
+        mods = []
+        if e.state & 0x4:
+            mods.append("Ctrl")
+        if e.state & 0x1:
+            mods.append("Shift")
+        if e.state & 0x8:
+            mods.append("Alt")
+        if not mods:
+            self._set_status(self._texts.get("need_mod", ""))
+            return "break"
+        key = keysym.lower() if len(keysym) == 1 else keysym
+        if not ClippyPet._key_vk(key):
+            return "break"
+        action = self._capturing
+        self._capturing = None
+        self._on_change(action, mods, key)
+        self._refresh()
+        self.focus_force()
+        return "break"
+
+    @staticmethod
+    def _in(px, py, rect):
+        x1, y1, x2, y2 = rect
+        return x1 <= px <= x2 and y1 <= py <= y2
+
+    def _on_click(self, e):
+        for rect, key in self._hits:
+            if self._in(e.x, e.y, rect):
+                if key.startswith("edit:"):
+                    self._capturing = key[5:]
+                    self._set_status(self._texts.get("press", ""))
+                    self.focus_force()
+                elif key == "reset":
+                    self._on_reset()
+                    self._refresh()
+                elif key == "close":
+                    self._close()
+                return
+        if self._in(e.x, e.y, self._close_rect):
+            self._close()
+
+    def _on_motion(self, e):
+        over = any(self._in(e.x, e.y, r) for r, _k in self._hits) or \
+            self._in(e.x, e.y, self._close_rect)
+        self._cv.config(cursor="hand2" if over else "")
+
+    def _close(self):
+        try:
+            self.destroy()
+        finally:
+            if callable(getattr(self, "_hide_cb", None)):
+                self._hide_cb()
+            self._on_close()
+
+
 class SettingsDialog(tk.Toplevel):
     """原版 Clippy 风格气泡设置对话框：
     整张气泡（白底圆角矩形 + 黑边 + 三角尾巴 + 文字/按钮）由 Pillow
@@ -1743,9 +2363,11 @@ class SettingsDialog(tk.Toplevel):
 
     def __init__(self, master, title, work_label, break_label, work, brk,
                  ok_text, cancel_text, on_ok, clippy_pos, single=False,
-                 vmin=1, vmax=180):
+                 vmin=1, vmax=180, on_cancel=None, hide_cb=None):
         super().__init__(master)
         self.on_ok = on_ok
+        self.on_cancel = on_cancel
+        self._hide_cb = hide_cb
         self._single = single
         self._vmin, self._vmax = vmin, vmax
         self.overrideredirect(True)
@@ -1756,16 +2378,16 @@ class SettingsDialog(tk.Toplevel):
 
         # 摆放规划：位置 + 窗口尺寸 + 尾巴方向/位置（正对 Clippy 中心）
         cx, cy = clippy_pos
-        sw, sh = self.winfo_screenwidth(), self.winfo_screenheight()
+        vx, vy, sw, sh = _virtual_screen()
         # 用 Clippy 实际窗口尺寸（默认 150% 缩放≠248×186）对中尾巴
         cw = self.master.winfo_width() or 248
         ch = self.master.winfo_height() or 186
-        bx, by, W, H, edge, tail_pos = plan_bubble_placement(
-            cx, cy, cw, ch, sw, sh)
+        bx, by, W, H, edge, tail_pos, ox, oy = plan_tail_bubble(
+            cx, cy, cw, ch, 300, 196, vx, vy, sw, sh)
         self._tail_edge = edge
         self._tail_pos = tail_pos
-        self._ox = TAIL_LEN if edge == "left" else 0
-        self._oy = TAIL_LEN if edge == "top" else 0
+        self._ox = ox
+        self._oy = oy
 
         self.work_var = tk.StringVar(value=str(work))
         self.brk_var = tk.StringVar(value=str(brk))
@@ -1806,7 +2428,7 @@ class SettingsDialog(tk.Toplevel):
         self.geometry(f"+{bx}+{by}")
 
         self.bind("<Return>", lambda e: self._ok())
-        self.bind("<Escape>", lambda e: self.destroy())
+        self.bind("<Escape>", lambda e: self._cancel())
         self.grab_set()
         self.focus_force()
 
@@ -1819,7 +2441,7 @@ class SettingsDialog(tk.Toplevel):
         if self._in_rect(e.x, e.y, self._btn_ok):
             self._ok()
         elif self._in_rect(e.x, e.y, self._btn_cancel):
-            self.destroy()
+            self._cancel()
 
     def _on_motion(self, e):
         if (self._in_rect(e.x, e.y, self._btn_ok)
@@ -1844,11 +2466,21 @@ class SettingsDialog(tk.Toplevel):
             return
         cb = self.on_ok
         self.destroy()
+        if callable(getattr(self, "_hide_cb", None)):
+            self._hide_cb()
         if cb:
             if self._single:
                 cb(work)
             else:
                 cb(work, brk)
+
+    def _cancel(self):
+        cb = getattr(self, "on_cancel", None)
+        self.destroy()
+        if callable(getattr(self, "_hide_cb", None)):
+            self._hide_cb()
+        if cb:
+            cb()
 
 
 
@@ -2379,102 +3011,53 @@ class ClippyPet:
         else:
             self.say(self.tr("hotkey_off_msg"), auto_hide_ms=3000)
 
-    def _hotkey_settings(self):
-        """快捷键映射编辑：点击「修改」后按下新组合键。"""
-        top = tk.Toplevel(self.root)
-        top.title(self.tr("hotkey_title"))
-        top.resizable(False, False)
-        top.attributes("-topmost", True)
-        vx, vy, sw, sh = _virtual_screen()
-        top.geometry("+%d+%d" % (vx + sw - 430, vy + sh - 400))
-        rows = {}
-        status = tk.StringVar(value="")
-
-        def fmt(combo):
-            return "+".join(list(combo.get("mods", [])) + [combo.get("key", "")])
-
-        grid = tk.Frame(top, padx=12, pady=10)
-        grid.pack()
-
+    def _hotkey_settings(self, from_menu=False):
+        """快捷键映射编辑：统一气泡窗口，与其余设置界面风格一致。"""
         def apply_hotkeys():
             self._save_settings()
             if self.hotkey_on:
                 self._start_hotkeys()
 
-        def refresh():
-            for a, lbl in rows.items():
-                lbl.configure(text=fmt(self.hotkey_map.get(a, {})))
-
-        def make_capture(action, lbl):
-            def on_key(e):
-                keysym = str(e.keysym)
-                if keysym in ("Shift_L", "Shift_R", "Control_L", "Control_R",
-                              "Alt_L", "Alt_R", "Win_L", "Win_R",
-                              "Super_L", "Super_R"):
-                    return "break"
-                mods = []
-                if e.state & 0x4:
-                    mods.append("Ctrl")
-                if e.state & 0x1:
-                    mods.append("Shift")
-                if e.state & 0x8:
-                    mods.append("Alt")
-                if not mods:
-                    status.set(self.tr("hotkey_need_mod"))
-                    return "break"
-                key = keysym.lower() if len(keysym) == 1 else keysym
-                if not self._key_vk(key):
-                    return "break"
-                other = _hotkey_conflict(self.hotkey_map, action, mods, key)
-                if other:
-                    status.set(self.tr("hotkey_conflict",
-                                       n=self.tr("act_" + other)))
-                    return "break"
-                self.hotkey_map[action] = {"mods": mods, "key": key}
-                apply_hotkeys()
-                refresh()
-                status.set("")
-                top.unbind_all("<KeyPress>")
-                return "break"
-
-            lbl.configure(text=self.tr("hotkey_press"))
-            try:
-                top.unbind_all("<KeyPress>")
-            except Exception:
-                pass
-            top.bind_all("<KeyPress>", on_key)
-            top.focus_force()
-            status.set(self.tr("hotkey_press"))
-
-        for i, action in enumerate(HOTKEY_ACTIONS):
-            tk.Label(grid, text=self.tr("act_" + action), anchor="w",
-                     width=12).grid(row=i, column=0, sticky="w", pady=3)
-            lbl = tk.Label(grid, text="", width=18, anchor="w",
-                           font=("Consolas", 10))
-            lbl.grid(row=i, column=1, sticky="w", padx=6)
-            rows[action] = lbl
-            tk.Button(grid, text=self.tr("hotkey_btn_edit"), width=8,
-                      command=lambda a=action, l=lbl: make_capture(a, l)
-                      ).grid(row=i, column=2, padx=4)
-        refresh()
-        tk.Label(top, textvariable=status, fg="#B00020").pack(padx=10)
-        bar = tk.Frame(top)
-        bar.pack(pady=8)
+        def on_change(action, mods, key):
+            other = _hotkey_conflict(self.hotkey_map, action, mods, key)
+            if other:
+                self._ota_say(self.tr("hotkey_conflict",
+                                      n=self.tr("act_" + other)),
+                              auto_hide_ms=4000)
+                return
+            self.hotkey_map[action] = {"mods": mods, "key": key}
+            apply_hotkeys()
 
         def reset_defaults():
             self.hotkey_map = {a: {"mods": list(v["mods"]), "key": v["key"]}
                                for a, v in DEFAULT_HOTKEYS.items()}
             apply_hotkeys()
-            refresh()
-            status.set("")
 
-        tk.Button(bar, text=self.tr("hotkey_btn_reset"), width=12,
-                  command=reset_defaults).pack(side="left", padx=4)
-        tk.Button(bar, text=self.tr("hotkey_btn_close"), width=8,
-                  command=top.destroy).pack(side="left", padx=4)
-        top.bind("<Escape>", lambda _e: top.destroy())
-        top.protocol("WM_DELETE_WINDOW", lambda: (top.unbind_all("<KeyPress>"),
-                                                  top.destroy()))
+        def on_close():
+            if from_menu:
+                self._return_to_settings()
+
+        labels = {a: self.tr("act_" + a) for a in HOTKEY_ACTIONS}
+        texts = {
+            "title": self.tr("hotkey_title"),
+            "reset": self.tr("hotkey_btn_reset"),
+            "close": self.tr("hotkey_btn_close"),
+            "edit": self.tr("hotkey_btn_edit"),
+            "press": self.tr("hotkey_press"),
+            "need_mod": self.tr("hotkey_need_mod"),
+        }
+        try:
+            dlg = BubbleHotkeys(
+                self.root, texts["title"], HOTKEY_ACTIONS, labels,
+                 self.hotkey_map,
+                 (self.root.winfo_rootx(), self.root.winfo_rooty()),
+                 texts, on_change, on_close, on_reset=reset_defaults,
+                 hide_cb=self._clear_bubble)
+        except Exception:
+            logger.exception("hotkey bubble failed")
+            return
+        self._bubble_prio = 30
+        self.bubble = dlg
 
     # ---------- 全屏免打扰 ----------
     def _toggle_dnd(self):
@@ -2779,6 +3362,7 @@ class ClippyPet:
         2) 对 alpha 轻高斯模糊以柔化硬边台阶、减少单像素锯齿/断点；
         3) 用较低阈值二值化 alpha（色键窗口只支持 1-bit 透明）。
         """
+        im = _remove_green_fringe(im)
         if self.zoom != 1:
             im = im.convert("RGBa").resize(self.size, Image.LANCZOS)
             im = im.convert("RGBA")
@@ -3244,11 +3828,11 @@ class ClippyPet:
         self._idle_next()
         self.say(self.tr("pomo_stopped", n=self.pomo_count), auto_hide_ms=4000)
 
-    def _pomo_settings(self):
+    def _pomo_settings(self, from_menu=False):
         if self.pomo_running:
             self.say(self.tr("pomo_stop_first"), auto_hide_ms=4000)
             return
-        SettingsDialog(
+        dlg = SettingsDialog(
             self.root,
             title=self.tr("settings_title"),
             work_label=self.tr("settings_work"),
@@ -3259,7 +3843,9 @@ class ClippyPet:
             cancel_text=self.tr("btn_cancel"),
             on_ok=self._apply_pomo_settings,
             clippy_pos=(self.root.winfo_rootx(), self.root.winfo_rooty()),
+            on_cancel=self._return_to_settings if from_menu else None,
         )
+        self._track_bubble(dlg, from_menu)
 
     def _apply_pomo_settings(self, work, brk):
         self.pomo_work_min = work
@@ -3267,9 +3853,9 @@ class ClippyPet:
         self.say(self.tr("settings_saved", w=work, b=brk), auto_hide_ms=4000)
         self._save_settings()
 
-    def _water_settings(self):
+    def _water_settings(self, from_menu=False):
         """喝水提醒设置：单输入气泡对话框（提醒间隔分钟）。"""
-        SettingsDialog(
+        dlg = SettingsDialog(
             self.root,
             title=self.tr("water_settings_title"),
             work_label=self.tr("water_settings_label"),
@@ -3278,7 +3864,9 @@ class ClippyPet:
             on_ok=self._apply_water_settings,
             clippy_pos=(self.root.winfo_rootx(), self.root.winfo_rooty()),
             single=True,
+            on_cancel=self._return_to_settings if from_menu else None,
         )
+        self._track_bubble(dlg, from_menu)
 
     def _apply_water_settings(self, minutes):
         self.water_interval = minutes * 60 * 1000
@@ -3288,9 +3876,9 @@ class ClippyPet:
         self.say(self.tr("water_settings_saved", n=minutes),
                  auto_hide_ms=4000)
 
-    def _exercise_settings(self):
+    def _exercise_settings(self, from_menu=False):
         """锻炼提醒设置：单输入气泡对话框（提醒间隔分钟）。"""
-        SettingsDialog(
+        dlg = SettingsDialog(
             self.root,
             title=self.tr("ex_settings_title"),
             work_label=self.tr("ex_settings_label"),
@@ -3299,7 +3887,9 @@ class ClippyPet:
             on_ok=self._apply_exercise_settings,
             clippy_pos=(self.root.winfo_rootx(), self.root.winfo_rooty()),
             single=True,
+            on_cancel=self._return_to_settings if from_menu else None,
         )
+        self._track_bubble(dlg, from_menu)
 
     def _apply_exercise_settings(self, minutes):
         self.exercise_interval = minutes * 60 * 1000
@@ -3705,34 +4295,20 @@ class ClippyPet:
 
     # ---------- OTA 更新（GitHub Releases） ----------
     # ---------- v0.3.0 设置扩容 / 单实例唤起 ----------
-    def _entry_dialog(self, title, initial):
-        top = tk.Toplevel(self.root)
-        top.title(title)
-        top.resizable(False, False)
-        top.attributes("-topmost", True)
-        tk.Label(top, text=title).pack(padx=12, pady=(10, 4))
-        var = tk.StringVar(value=initial or "")
-        ent = tk.Entry(top, textvariable=var, width=44)
-        ent.pack(padx=12)
-        ent.focus_set()
-        btns = tk.Frame(top)
-        btns.pack(pady=(8, 10))
-        vx, vy, sw, sh = _virtual_screen()
-        top.geometry("+%d+%d" % (vx + sw - 320, vy + sh - 260))
+    def _entry_dialog(self, title, initial, on_cancel=None):
+        """气泡式单行输入对话框（镜像前缀设置）。"""
+        return BubbleInput(
+            self.root, title, label=self.tr("mirror_label"), value=initial,
+            ok_text=self.tr("btn_ok"), cancel_text=self.tr("btn_cancel"),
+            on_ok=self._set_mirror,
+            clippy_pos=(self.root.winfo_rootx(), self.root.winfo_rooty()),
+            accent=OTA_ACCENT, on_cancel=on_cancel)
 
-        def ok(_e=None):
-            self._set_mirror(var.get().strip())
-            top.destroy()
-        tk.Button(btns, text=self.tr("btn_ok"), width=8,
-                  command=ok).pack(side="left", padx=4)
-        tk.Button(btns, text=self.tr("btn_cancel"), width=8,
-                  command=top.destroy).pack(side="left", padx=4)
-        top.bind("<Return>", ok)
-        top.bind("<Escape>", lambda _e: top.destroy())
-        return top
-
-    def _mirror_settings(self):
-        self._entry_dialog(self.tr("menu_mirror"), self.update_mirror)
+    def _mirror_settings(self, from_menu=False):
+        dlg = self._entry_dialog(
+            self.tr("menu_mirror"), self.update_mirror,
+            on_cancel=self._return_to_settings if from_menu else None)
+        self._track_bubble(dlg, from_menu)
 
     def _set_mirror(self, v):
         if v and not re.match(r"^https?://[^\s]+$", v):
@@ -3757,8 +4333,8 @@ class ClippyPet:
             self._reminders_paused_until = 0.0
             self.say(self.tr("pause_resume_msg"), auto_hide_ms=3000)
 
-    def _quiet_settings(self):
-        SettingsDialog(
+    def _quiet_settings(self, from_menu=False):
+        dlg = SettingsDialog(
             self.root,
             title=self.tr("quiet_title"),
             work_label=self.tr("quiet_start_label"),
@@ -3768,7 +4344,9 @@ class ClippyPet:
             on_ok=self._apply_quiet_settings,
             clippy_pos=(self.root.winfo_rootx(), self.root.winfo_rooty()),
             vmin=0, vmax=23,
+            on_cancel=self._return_to_settings if from_menu else None,
         )
+        self._track_bubble(dlg, from_menu)
 
     def _apply_quiet_settings(self, start, end):
         self.quiet_start, self.quiet_end = int(start), int(end)
@@ -3781,8 +4359,8 @@ class ClippyPet:
         self.say(self.tr("quiet_on_msg" if self.quiet_enabled else "quiet_off_msg"),
                  auto_hide_ms=3000)
 
-    def _quiet2_settings(self):
-        SettingsDialog(
+    def _quiet2_settings(self, from_menu=False):
+        dlg = SettingsDialog(
             self.root,
             title=self.tr("quiet2_title"),
             work_label=self.tr("quiet_start_label"),
@@ -3792,7 +4370,9 @@ class ClippyPet:
             on_ok=self._apply_quiet2_settings,
             clippy_pos=(self.root.winfo_rootx(), self.root.winfo_rooty()),
             vmin=0, vmax=23,
+            on_cancel=self._return_to_settings if from_menu else None,
         )
+        self._track_bubble(dlg, from_menu)
 
     def _apply_quiet2_settings(self, start, end):
         self.quiet2_start, self.quiet2_end = int(start), int(end)
@@ -3813,8 +4393,8 @@ class ClippyPet:
         self._save_settings()
         self.say(self.tr("pos_reset_msg"), auto_hide_ms=3000)
 
-    def _snooze_settings(self):
-        SettingsDialog(
+    def _snooze_settings(self, from_menu=False):
+        dlg = SettingsDialog(
             self.root,
             title=self.tr("snooze_title"),
             work_label=self.tr("snooze_label"),
@@ -3823,7 +4403,9 @@ class ClippyPet:
             on_ok=self._apply_snooze_settings,
             clippy_pos=(self.root.winfo_rootx(), self.root.winfo_rooty()),
             single=True,
+            on_cancel=self._return_to_settings if from_menu else None,
         )
+        self._track_bubble(dlg, from_menu)
 
     def _apply_snooze_settings(self, minutes):
         self.snooze_min = int(minutes)
@@ -3886,11 +4468,10 @@ class ClippyPet:
             logger.exception("tray unavailable")
             return
         try:
-            image = Image.open(os.path.join(DATA_DIR, "clippy.ico")).convert("RGBA")
-            image = image.resize((32, 32))
+            image = _tray_icon_image(64)
         except Exception:
             logger.exception("tray icon image failed")
-            image = Image.new("RGBA", (32, 32), (37, 116, 214, 255))
+            image = Image.new("RGBA", (64, 64), (37, 116, 214, 255))
 
         def post(action):
             self._tray_q.put(action)
@@ -3950,43 +4531,85 @@ class ClippyPet:
         except tk.TclError:
             pass
 
+    def _track_bubble(self, dlg, from_menu=False):
+        """把设置对话框纳入气泡体系：统一优先级、跟随拖动、DND 隐藏与关闭回菜单。"""
+        if dlg is None:
+            return
+        self._bubble_prio = 30
+        self.bubble = dlg
+        try:
+            dlg._hide_cb = self._clear_bubble
+        except Exception:
+            pass
+
     def _settings_hub(self):
-        top = tk.Toplevel(self.root)
-        top.title(self.tr("settings_hub_title"))
-        top.resizable(False, False)
-        top.attributes("-topmost", True)
-        vx, vy, sw, sh = _virtual_screen()
-        top.geometry("+%d+%d" % (vx + sw - 380, vy + sh - 500))
-        body = tk.Frame(top, padx=14, pady=10)
-        body.pack(fill="both", expand=True)
+        """设置选单：Cliproxy 风格气泡菜单，贴在宠物旁；点击选项后菜单收起，
+        并在同一宠物旁弹出对应的设置气泡对话框。"""
+        if (self._dnd_active or self._quitting
+                or getattr(self, "_tray_hidden", False)):
+            return
+        if self.bubble is not None:
+            self._say_swapping = True
+            try:
+                self.bubble.hide()
+            except Exception:
+                pass
+            finally:
+                self._say_swapping = False
+            self.bubble = None
+        sections = [
+            (self.tr("menu_reminders"), [
+                (self.tr("menu_water_settings"), "water"),
+                (self.tr("menu_ex_settings"), "exercise"),
+                (self.tr("menu_snooze"), "snooze"),
+                (self.tr("menu_quiet"), "quiet"),
+                (self.tr("menu_quiet2"), "quiet2"),
+            ]),
+            (self.tr("menu_pomodoro"), [
+                (self.tr("menu_pomo_settings"), "pomo"),
+            ]),
+            (self.tr("menu_window"), [
+                (self.tr("settings_hotkeys"), "hotkeys"),
+                (self.tr("menu_mirror"), "mirror"),
+                (self.tr("menu_check_update"), "update"),
+                (self.tr("menu_reset_pos"), "resetpos"),
+            ]),
+        ]
+        try:
+            menu = BubbleMenu(
+                self.root, self.tr("settings_hub_title"), sections,
+                on_action=self._on_settings_menu, hide_cb=self._clear_bubble,
+                anchor=(self.root.winfo_rootx(), self.root.winfo_rooty()),
+                close_label=self.tr("settings_hub_close"),
+                accent=OTA_ACCENT)
+        except Exception:
+            logger.exception("settings bubble menu failed")
+            return
+        self._bubble_prio = 30
+        self.bubble = menu
 
-        def header(key):
-            tk.Label(body, text=self.tr(key),
-                     font=("Microsoft YaHei UI", 10, "bold")).pack(
-                         anchor="w", pady=(6, 2))
+    def _return_to_settings(self):
+        """二级设置对话框取消/关闭后回到一级设置气泡菜单。"""
+        if (not self._quitting and not self._dnd_active
+                and not getattr(self, "_tray_hidden", False)):
+            self._settings_hub()
 
-        def item(key, cmd):
-            tk.Button(body, text=self.tr(key), width=26, anchor="w",
-                      command=cmd).pack(fill="x", pady=1)
-
-        header("menu_reminders")
-        item("menu_water_settings", self._water_settings)
-        item("menu_ex_settings", self._exercise_settings)
-        item("menu_snooze", self._snooze_settings)
-        item("menu_quiet", self._quiet_settings)
-        item("menu_quiet2", self._quiet2_settings)
-        header("menu_pomodoro")
-        item("menu_pomo_settings", self._pomo_settings)
-        header("menu_window")
-        item("settings_hotkeys", self._hotkey_settings)
-        item("menu_mirror", self._mirror_settings)
-        item("menu_check_update", lambda: self._check_updates(manual=True))
-        item("menu_reset_pos", self._reset_position)
-        bar = tk.Frame(top)
-        bar.pack(pady=(0, 10))
-        tk.Button(bar, text=self.tr("settings_hub_close"), width=10,
-                  command=top.destroy).pack()
-        top.bind("<Escape>", lambda _e: top.destroy())
+    def _on_settings_menu(self, key):
+        actions = {
+            "water": lambda: self._water_settings(from_menu=True),
+            "exercise": lambda: self._exercise_settings(from_menu=True),
+            "snooze": lambda: self._snooze_settings(from_menu=True),
+            "quiet": lambda: self._quiet_settings(from_menu=True),
+            "quiet2": lambda: self._quiet2_settings(from_menu=True),
+            "pomo": lambda: self._pomo_settings(from_menu=True),
+            "hotkeys": lambda: self._hotkey_settings(from_menu=True),
+            "mirror": lambda: self._mirror_settings(from_menu=True),
+            "update": lambda: self._check_updates(manual=True),
+            "resetpos": self._reset_position,
+        }
+        fn = actions.get(key)
+        if fn is not None:
+            fn()
 
     # ---------- v0.3.0 皮肤按需下载 ----------
     def _skin_dir(self, sid):
