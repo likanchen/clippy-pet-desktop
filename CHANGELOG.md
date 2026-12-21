@@ -2,6 +2,19 @@
 
 Clippy 桌面宠物（likanchen/clippy-pet-desktop）发布记录。
 
+## [v0.2.9] — 2026-12-21（修复升级后 Failed to load Python DLL）
+
+### 修复
+- OTA 辅助脚本与启动的子进程清除 PyInstaller onefile 注入的环境变量（`_PYI_APPLICATION_HOME_DIR` / `_PYI_PARENT_PROCESS_LEVEL` / `_PYI_ARCHIVE_FILE` / `_MEIPASS` 等）。此前从旧版本点击「立即更新」后，新 exe 会继承旧实例的子进程环境变量，被 bootloader 误判为旧 `_MEI` 的子进程而不解包，直接加载已被清理的旧 `_MEI` 目录，弹出 “Failed to load Python DLL ... 找不到指定的模块”。
+- 修复后 v0.2.9 及之后的自动更新重启不再受该问题影响。注意 v0.2.7 / v0.2.8 旧客户端内置的 helper 没有这段清理：从旧版升级到 v0.2.9 时若仍出现该对话框，关闭对话框后手动启动一次新版本即可（文件已成功替换，内容为 v0.2.9），之后自动更新正常。
+
+### 工程
+- 新增 2 个环境清理回归测试（`tests/test_v028_plus.py`），无头测试套件 98 个全部通过。
+- 打包 spec 随版本号改名（`ClippyPet-v0.2.9.spec` / `ClippyPet-v0.2.9-dir.spec`）。
+
+### 下载
+Windows 用户下载 `ClippyPet-v0.2.9-windows.zip`（单文件 onefile，OTA 升级目标）或 `ClippyPet-v0.2.9-windows-dir.zip`（目录包），无需安装 Python。
+
 
 
 

@@ -210,6 +210,8 @@ class HelperHardeningTests(unittest.TestCase):
         self.assertIn('start "" "%s"' % target, text)
         self.assertIn("copy /y", text)
         self.assertIn("goto ok", text)
+        self.assertIn('set "_PYI_APPLICATION_HOME_DIR="', text)
+        self.assertIn('set "_PYI_PARENT_PROCESS_LEVEL="', text)
 
     def test_versioned_helper_relaunches_old_on_failure(self):
         with tempfile.TemporaryDirectory() as td:
@@ -286,6 +288,45 @@ class QuietHoursTests(unittest.TestCase):
         delay, _cb = x.root.jobs[x.water_job]
         self.assertEqual(delay, 5 * 60 * 1000)
         self.assertEqual(x.say.call_args[0][0], "snooze_msg")
+
+
+class ChildEnvTests(unittest.TestCase):
+    def test_clean_child_env_strips_pyinstaller_vars(self):
+        src = {"_PYI_APPLICATION_HOME_DIR": r"C:\Temp\_MEI123456",
+               "_PYI_PARENT_PROCESS_LEVEL": "1",
+               "_PYI_ARCHIVE_FILE": "x", "_PYI_SPLASH_IPC": "1",
+               "_MEIPASS": "x", "_MEIPASS2": "x",
+               "PATH": "keep-me"}
+        out = cp._clean_child_env(src)
+        for key in ("_PYI_APPLICATION_HOME_DIR", "_PYI_PARENT_PROCESS_LEVEL",
+                    "_PYI_ARCHIVE_FILE", "_PYI_SPLASH_IPC",
+                    "_MEIPASS", "_MEIPASS2"):
+            self.assertNotIn(key, out)
+        self.assertEqual(out["PATH"], "keep-me")
+        self.assertIn("_PYI_APPLICATION_HOME_DIR", src)   # 不改原字典
+
+    def test_ota_install_popen_gets_clean_env(self):
+        x = pet()
+        x.autostart_on = False
+        x._ota_say = Mock()
+        with tempfile.TemporaryDirectory() as td, \
+                patch.object(cp, "UPDATE_STAGE_DIR", td), \
+                patch.object(cp.subprocess, "Popen",
+                             return_value=Mock(pid=42)) as popen, \
+                patch.dict(cp.os.environ, {
+                    "_PYI_APPLICATION_HOME_DIR": r"C:\Temp\_MEI999999",
+                    "_PYI_PARENT_PROCESS_LEVEL": "1",
+                    "_MEIPASS": r"C:\Temp\_MEI999999",
+                    "CLIPPY_TEST_KEEP": "1"}, clear=False):
+            cp.ClippyPet._ota_install(x, "v0.2.9",
+                                      os.path.join(td, "ClippyPet-v0.2.9.exe"))
+        popen.assert_called_once()
+        env = popen.call_args.kwargs["env"]
+        self.assertNotIn("_PYI_APPLICATION_HOME_DIR", env)
+        self.assertNotIn("_PYI_PARENT_PROCESS_LEVEL", env)
+        self.assertNotIn("_MEIPASS", env)
+        self.assertEqual(env.get("CLIPPY_TEST_KEEP"), "1")
+        x._ota_say.assert_called()
 
 
 class WindowAndSettingsTests(unittest.TestCase):

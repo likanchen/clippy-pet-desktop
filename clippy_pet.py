@@ -124,7 +124,7 @@ DEFAULT_SETTINGS_FILE = os.path.join(USER_DATA_DIR, "settings.json")
 LEGACY_SETTINGS_FILE = DEFAULT_SETTINGS_FILE
 
 # ---------------- OTA 更新（GitHub Releases） ----------------
-APP_VERSION = "0.2.8"
+APP_VERSION = "0.2.9"
 clippy_ota.USER_AGENT = "ClippyPet/%s" % APP_VERSION
 GITHUB_REPO = "likanchen/clippy-pet-desktop"
 GITHUB_API_LATEST = "https://api.github.com/repos/%s/releases/latest" % GITHUB_REPO
@@ -415,6 +415,22 @@ def _virtual_screen():
     return 0, 0, 1920, 1080
 
 
+_PYI_CHILD_ENV_VARS = ("_PYI_APPLICATION_HOME_DIR",
+                       "_PYI_PARENT_PROCESS_LEVEL",
+                       "_PYI_ARCHIVE_FILE", "_PYI_SPLASH_IPC",
+                       "_MEIPASS", "_MEIPASS2")
+
+
+def _clean_child_env(env=None):
+    """去掉 PyInstaller onefile 注入的子进程环境变量，返回新字典。
+    否则 OTA helper 启动的新 exe 会被 bootloader 当成旧实例的子进程，
+    不解包新 _MEI 而直接加载已被清理的旧 _MEI → Failed to load Python DLL。"""
+    out = dict(os.environ if env is None else env)
+    for key in _PYI_CHILD_ENV_VARS:
+        out.pop(key, None)
+    return out
+
+
 def _consume_update_failed_marker():
     """OTA 重启兜底失败时 helper 会留 marker；启动时读走并删，返回其版本号。"""
     path = os.path.join(UPDATE_STAGE_DIR, "update_failed.txt")
@@ -686,6 +702,15 @@ def _write_update_helper(staged, target, old_pid=None, new_target=None,
     with open(helper, "w", encoding="mbcs", errors="replace") as f:
         f.write("\r\n".join([
             "@echo off",
+            # PyInstaller onefile 父进程给子进程注入这些环境变量；helper/新 exe
+            # 若继承它们，会被新 bootloader 当作「旧 _MEI 的子进程」而不解包，
+            # 直接加载已被清理的旧 _MEI 目录 → Failed to load Python DLL。
+            'set "_PYI_APPLICATION_HOME_DIR="',
+            'set "_PYI_PARENT_PROCESS_LEVEL="',
+            'set "_PYI_ARCHIVE_FILE="',
+            'set "_PYI_SPLASH_IPC="',
+            'set "_MEIPASS="',
+            'set "_MEIPASS2="',
             'if exist "%s" exit /b' % lock,
             'echo %%RANDOM%% > "%s"' % lock,
             '> "%s" echo helper start ver=%s' % (log_path, APP_VERSION),
@@ -3966,7 +3991,8 @@ class ClippyPet:
                                           cleanup=cleanup)
             proc = subprocess.Popen(["cmd", "/c", helper],
                                     creationflags=subprocess.CREATE_NO_WINDOW,
-                                    close_fds=True)
+                                    close_fds=True,
+                                    env=_clean_child_env())
             _diag("OTA-HELPER launched cmdpid=%s new=%s cleanup=%s"
                   % (proc.pid, os.path.basename(new_target), len(cleanup)))
         except Exception as e:
