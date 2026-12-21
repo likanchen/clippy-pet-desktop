@@ -3860,7 +3860,10 @@ class ClippyPet:
         )
         try:
             self._tray = pystray.Icon("ClippyPet", image, "Clippy Pet", menu)
-            self._tray.run_detached()
+            # 用 daemon 线程跑 pystray 的消息循环：run_detached() 内部线程不是
+            # daemon，测试/异常在 quit 前中断时会令整个进程无法退出（CI 曾挂住）。
+            self._tray._start_setup(None)
+            threading.Thread(target=self._tray._run, daemon=True).start()
             _diag("TRAY started")
             self.root.after(400, self._tray_pump)
         except Exception:
