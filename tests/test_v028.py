@@ -47,7 +47,9 @@ class MutexTests(unittest.TestCase):
 
 class VirtualScreenTests(unittest.TestCase):
     def test_fallback_on_failure(self):
-        with mock.patch.object(cp.sys, "platform", "linux"):
+        # 不能只 mock sys.platform：Windows runner 上 ctypes.windll 仍然可用，
+        # 会让 _virtual_screen() 返回真实屏幕尺寸（runner 为 1024x768）。
+        with mock.patch("ctypes.windll", create=True, new=object()):
             self.assertEqual(cp._virtual_screen(), (0, 0, 1920, 1080))
 
 

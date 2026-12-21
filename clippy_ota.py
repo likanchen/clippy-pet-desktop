@@ -6,9 +6,7 @@
 import hashlib
 import json
 import os
-import re
 import socket
-import time
 import urllib.error
 import urllib.parse
 import urllib.request
@@ -113,12 +111,15 @@ def _sha256_of(path):
     return h.hexdigest()
 
 
-def _download_to(url, dest, progress_cb=None):
+def _download_to(url, dest, progress_cb=None, cancel=None):
     """下载 url 到 dest（.part 临时文件 + 原子改名）。
     断点续传：已有 .part 且服务器回 206 时追加续写；回 200 则从头重下。
-    progress_cb(0-99) 在下载线程回调，勿直接触碰控件。"""
+    progress_cb(0-99) 在下载线程回调，勿直接触碰控件；
+    cancel 为 threading.Event，置位后尽快中止并清理 .part。"""
     tmp = dest + ".part"
     try:
+        if cancel is not None and cancel.is_set():
+            raise RuntimeError("cancelled")
         pos = os.path.getsize(tmp) if os.path.exists(tmp) else 0
         headers = {"User-Agent": USER_AGENT,
                    "Accept-Encoding": "identity"}
@@ -137,6 +138,8 @@ def _download_to(url, dest, progress_cb=None):
             done = pos
             with open(tmp, mode) as f:
                 while True:
+                    if cancel is not None and cancel.is_set():
+                        raise RuntimeError("cancelled")
                     chunk = r.read(65536)
                     if not chunk:
                         break
@@ -181,6 +184,21 @@ def _notes_excerpt(body, limit=44):
     return ""
 
 
+def _release_notes_text(body, max_lines=3, limit=52):
+    """多行 release notes 摘要（最多 max_lines 行，每行 limit 字符），供 OTA 气泡。"""
+    out = []
+    for raw in str(body or "").splitlines():
+        s = raw.strip()
+        if s.startswith("#"):
+            continue
+        line = s.lstrip("-*").strip().replace("**", "").replace("`", "")
+        if len(line) >= 6:
+            out.append(line[:limit])
+            if len(out) >= max_lines:
+                break
+    return "\n".join(out)
+
+
 def _classify_update_error(err):
     """区分 网络不通 / 限流 / 其他，气泡文案不同。"""
     if isinstance(err, urllib.error.HTTPError):
@@ -191,5 +209,3 @@ def _classify_update_error(err):
                         ConnectionError)):
         return "net"
     return "other"
-
-

@@ -2,6 +2,31 @@
 
 Clippy 桌面宠物（likanchen/clippy-pet-desktop）发布记录。
 
+## [v0.2.10] — 2026-12-21（托盘、快捷键设置、提醒增强与工程加固）
+
+### 新增
+- 系统托盘图标（pystray）：显示/隐藏宠物、检查更新、退出；托盘不可用时自动降级，不影响右键菜单。
+- 快捷键设置窗口：对每个动作点击「修改」后直接按下新组合键（需含 Ctrl/Shift/Alt），带冲突检测与「恢复默认」；修改即保存并按需重新注册。
+- **第二安静时段**（独立起止小时），与第一时段叠加生效；新增「设置...」中心窗口汇总常用设置入口。
+- 外观菜单新增「重置窗口位置」。
+- OTA 下载气泡新增「取消」按钮（取消后清理 `.part` 临时文件）；发现新版本时展示最多 3 行 Release notes 摘要。
+
+### 修复
+- `_sweep_stale_mei` 误删存活实例的 `_MEI` 目录：PyInstaller 6 命名为 `_MEI<父进程PID><级别数字>`（实机 PID 23176 → `_MEI231762`），原逻辑把 231762 当成 PID 判死；程序运行超过 1 小时后再启动会删除正在使用的临时目录，导致后续懒加载/换肤失败。现同时检查去掉末尾级别的 PID，并显式跳过本进程 `_MEIPASS`。
+- 快捷键事件线程回调 `_hk_wndproc_cb` 缺少 `import ctypes`（收到热键时 NameError）；`_hwnd_is_fullscreen` 作为 staticmethod 误用 `self._rect_covers_monitor`（异常被吞导致部分全屏判定恒为 False）——均已修复。
+- 清理 TR 中重复的 `btn_ok` 键。
+
+### 工程
+- 拆分 `clippy_win.py`（DPI / 虚拟桌面 / PyInstaller 环境清理 / `_MEI` 目录名解析），与 `clippy_ota.py`、CLIPPY 主体分层。
+- `settings.json.bak` 仅在原文件为有效 JSON 时写入；`pet_diag.log` 超过 1 MiB 时启动轮转为 `.1`。
+- 固定依赖 `requirements.txt`（Pillow 12.3.0 / pystray 0.19.5 / PyInstaller 6.17.0 / pyflakes 4.0.3）。
+- GitHub Actions：CI 增加 pyflakes、单元测试、GUI 冒烟、打包 exe 启动并校验 `pet_diag.log`；Release 工作流支持 release 已存在时用 `gh release upload --clobber` 幂等更新；修复 `VirtualScreenTests` 在 Windows runner（1024×768）上的假失败。
+- `make_release.py` 复用 `make_artifacts.package()`，去除重复打包逻辑；打包包含 `clippy.ico`（托盘图标）与 pystray hidden imports。
+- 新增回归测试（_MEI 误删保护、第二安静时段、快捷键冲突、下载取消、更新说明摘要、日志轮转等）；无头测试 107 个全部通过。
+
+### 下载
+Windows 用户下载 `ClippyPet-v0.2.10-windows.zip`（单文件 onefile，OTA 升级目标）或 `ClippyPet-v0.2.10-windows-dir.zip`（目录包），无需安装 Python。
+
 ## [v0.2.9] — 2026-12-21（修复升级后 Failed to load Python DLL）
 
 ### 修复

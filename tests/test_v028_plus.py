@@ -100,6 +100,9 @@ def pet():
     x.quiet_enabled = False
     x.quiet_start = 22
     x.quiet_end = 8
+    x.quiet2_enabled = False
+    x.quiet2_start = 12
+    x.quiet2_end = 13
     x._reminders_paused_until = 0.0
     x.pomo_work_min, x.pomo_break_min = 25, 5
     x.pin_on, x.dnd_on, x.lang, x.zoom = True, False, "zh", 1.5
@@ -448,6 +451,120 @@ class BubblePriorityTests(unittest.TestCase):
             x.say("while dnd", priority=30)
             self.assertEqual(x.bubble.text, "one")
             self.assertEqual(x._bubble_queue, [])
+
+
+class MeiSweepTests(unittest.TestCase):
+    def test_pid_candidates(self):
+        self.assertEqual(cp._mei_pid_candidates("_MEI231762"), [231762, 23176])
+        self.assertEqual(cp._mei_pid_candidates("_MEI438882"), [438882, 43888])
+        self.assertEqual(cp._mei_pid_candidates("_MEI1234"), [1234, 123])
+        self.assertEqual(cp._mei_pid_candidates("_MEInope"), [])
+
+    def test_sweep_keeps_live_instance_and_removes_stale(self):
+        if sys.platform != "win32":
+            self.skipTest("Windows OpenProcess only")
+        with tempfile.TemporaryDirectory() as td:
+            live = os.path.join(td, "_MEI%d2" % os.getpid())
+            dead = os.path.join(td, "_MEI9999992")
+            for d in (live, dead):
+                os.makedirs(d)
+                os.utime(d, (time.time() - 7200, time.time() - 7200))
+            with patch.object(cp.tempfile, "gettempdir", return_value=td):
+                cp._sweep_stale_mei(1.0)
+            self.assertTrue(os.path.isdir(live),
+                            "live instance _MEI directory was deleted")
+            self.assertFalse(os.path.isdir(dead),
+                             "stale _MEI directory was not removed")
+
+
+class ReleaseNotesTests(unittest.TestCase):
+    def test_multi_line_notes(self):
+        body = ("# v1\n\n- **Feature**: fix bubbles\n"
+                "- second important change\n- third item ignored")
+        self.assertEqual(
+            cp._release_notes_text(body, max_lines=2),
+            "Feature: fix bubbles\nsecond important change")
+        self.assertEqual(cp._release_notes_text(None), "")
+        self.assertEqual(cp._release_notes_text("# only heading"), "")
+
+
+class HotkeyConflictTests(unittest.TestCase):
+    def test_conflict_detection(self):
+        m = {"save": {"mods": ["Ctrl"], "key": "s"},
+             "print": {"mods": ["Ctrl", "Shift"], "key": "p"}}
+        self.assertEqual(cp._hotkey_conflict(m, "print", ["Ctrl"], "s"), "save")
+        self.assertEqual(cp._hotkey_conflict(m, "print", ["ctrl"], "S"), "save")
+        self.assertIsNone(cp._hotkey_conflict(m, "print", ["Ctrl"], "x"))
+        self.assertIsNone(cp._hotkey_conflict(m, "save", ["Ctrl"], "s"))
+        self.assertIsNone(cp._hotkey_conflict(m, "print",
+                                              ["Ctrl", "Shift"], "p"))
+
+
+class SecondQuietPeriodTests(unittest.TestCase):
+    def test_validate_and_defer(self):
+        good = {"quiet2_enabled": True, "quiet2_start": 0, "quiet2_end": 23}
+        self.assertEqual(cp._validate_settings(good), good)
+        self.assertEqual(cp._validate_settings(
+            {"quiet2_start": 24, "quiet2_end": -1, "quiet2_enabled": "yes"}), {})
+        x = pet()
+        x.quiet2_enabled = True
+        x.quiet2_start, x.quiet2_end = 12, 13
+        ts = time.mktime((2026, 1, 15, 12, 0, 0, 0, 0, -1))
+        self.assertEqual(x._reminder_deferred_ms(ts), 3600 * 1000)
+
+
+class UpdateCancelTests(unittest.TestCase):
+    def test_download_cancel_before_start(self):
+        import threading
+        ev = threading.Event()
+        ev.set()
+        with tempfile.TemporaryDirectory() as td:
+            dest = os.path.join(td, "x.exe")
+            with self.assertRaises(RuntimeError) as cm:
+                cp._download_to("https://github.com/x", dest, cancel=ev)
+            self.assertIn("cancelled", str(cm.exception).lower())
+            self.assertFalse(os.path.exists(dest))
+            self.assertFalse(os.path.exists(dest + ".part"))
+
+    def test_on_ota_cancel_sets_event_when_downloading(self):
+        import threading
+        x = pet()
+        x._ota_downloading = True
+        ev = threading.Event()
+        x._ota_cancel_event = ev
+        cp.ClippyPet._on_ota_cancel(x)
+        self.assertTrue(ev.is_set())
+        ev2 = threading.Event()
+        x._ota_downloading = False
+        x._ota_cancel_event = ev2
+        cp.ClippyPet._on_ota_cancel(x)
+        self.assertFalse(ev2.is_set())
+
+
+class DiagRotationTests(unittest.TestCase):
+    def test_rotate_big_diag_file_once(self):
+        with tempfile.TemporaryDirectory() as td:
+            log = os.path.join(td, "pet_diag.log")
+            with open(log, "wb") as f:
+                f.write(b"x" * (cp.DIAG_LOG_MAX_BYTES + 1))
+            with patch.object(cp, "DIAG_LOG", log), \
+                    patch.object(cp, "APP_DIR", td), \
+                    patch.object(cp, "_diag_rotated", False):
+                cp._rotate_diag_once()
+            self.assertTrue(os.path.exists(log + ".1"))
+            self.assertFalse(os.path.exists(log))
+
+
+class ResetPositionTests(unittest.TestCase):
+    def test_reset_position_bottom_right(self):
+        x = pet()
+        x.pos_x, x.pos_y = 5, 6
+        with patch.object(cp, "_virtual_screen",
+                          return_value=(0, 0, 1920, 1080)):
+            cp.ClippyPet._reset_position(x)
+        self.assertEqual((x.pos_x, x.pos_y), (1780, 920))
+        x._save_settings.assert_called_once()
+        self.assertTrue(x.say.called)
 
 
 if __name__ == "__main__":

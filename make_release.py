@@ -3,16 +3,13 @@
 （onefile + onedir）→ zip/SHA256SUMS → gh release。
 
 用法：
-  python make_release.py --version 0.2.8 --changelog changelog_v0.2.8.md
+  python make_release.py --version 0.2.10 --changelog changelog_v0.2.10.md
   可选：--dry-run（只打印计划） --skip-build --skip-release
 """
 import argparse
-import hashlib
 import re
-import shutil
 import subprocess
 import sys
-import zipfile
 from pathlib import Path
 
 BASE = Path(__file__).resolve().parent
@@ -31,10 +28,6 @@ def run(cmd, dry, check=True):
         print(p.stderr[-1500:])
         raise SystemExit("command failed: %s" % cmd[0])
     return p.stdout
-
-
-def sha256(path):
-    return hashlib.sha256(path.read_bytes()).hexdigest()
 
 
 def exe_size_suspicious(path, min_bytes=20 * 1024 * 1024):
@@ -135,33 +128,11 @@ def main():
             raise SystemExit("onefile exe suspiciously small; "
                              "onedir COLLECT likely clobbered it")
 
-    # 7) zip + SHA256SUMS
+    # 7) zip + SHA256SUMS（与 CI 共用 make_artifacts.package）
     dist = BASE / "dist"
-    exe = dist / ("ClippyPet-v%s.exe" % v)
-    dirzip = dist / ("ClippyPet-v%s-windows-dir.zip" % v)
-    exezip = dist / ("ClippyPet-v%s-windows.zip" % v)
-    if not dry and exe.exists():
-        with zipfile.ZipFile(exezip, "w", zipfile.ZIP_DEFLATED, compresslevel=6) as z:
-            z.write(exe, exe.name)
-        with zipfile.ZipFile(dirzip, "w", zipfile.ZIP_DEFLATED, compresslevel=6) as z:
-            for f in sorted((BASE / "dist-dir" / ("ClippyPet-v%s" % v)).rglob("*")):
-                if f.is_file():
-                    z.write(f, f.relative_to(BASE / "dist-dir"))
-        for anim in sorted((BASE / "assets").glob("*/animations.json")):
-            sid = anim.parent.name
-            zp = dist / ("ClippyPet-skin-%s.zip" % sid)
-            with zipfile.ZipFile(zp, "w", zipfile.ZIP_DEFLATED,
-                                 compresslevel=6) as z:
-                for f in sorted(anim.parent.rglob("*")):
-                    if f.is_file():
-                        z.write(f, sid + "/"
-                                + str(f.relative_to(anim.parent))
-                                .replace("\\", "/"))
-        rel_assets = [exe, exezip, dirzip]
-        rel_assets += sorted(dist.glob("ClippyPet-skin-*.zip"))
-        lines = ["%s  %s" % (sha256(p), p.name) for p in rel_assets]
-        (dist / "SHA256SUMS.txt").write_text("\n".join(lines) + "\n",
-                                             encoding="ascii")
+    if not dry:
+        from make_artifacts import package
+        rel_assets = package(v)
         print((dist / "SHA256SUMS.txt").read_text(encoding="ascii"))
 
     # 8) gh release

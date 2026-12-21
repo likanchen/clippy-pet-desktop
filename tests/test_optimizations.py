@@ -69,6 +69,9 @@ def pet():
     x.quiet_enabled = False
     x.quiet_start = 22
     x.quiet_end = 8
+    x.quiet2_enabled = False
+    x.quiet2_start = 12
+    x.quiet2_end = 13
     x.snooze_min = 10
     x._reminders_paused_until = 0.0
     x._bubble_prio = 0
@@ -240,14 +243,16 @@ class OptimizationTests(unittest.TestCase):
         class BuildComplete(Exception): pass
         def capture(*args,**kwargs):
             entries=kwargs["datas"]
-            self.assertEqual(len(entries),2)   # onefile 只内置默认皮肤
+            self.assertEqual(len(entries),3)   # onefile 只内置默认皮肤 + clippy.ico
             for src,dst in entries:
                 self.assertTrue(Path(src).exists(),src)
+                if Path(src).name == "clippy.ico":
+                    continue
                 self.assertNotIn("skins",Path(dst).parts)
                 self.assertNotIn("dl",Path(dst).parts)
             raise BuildComplete()
         with self.assertRaises(BuildComplete):
-            exec(compile((base/"ClippyPet-v0.2.9.spec").read_text(encoding="utf-8"),"spec","exec"),
+            exec(compile((base/"ClippyPet-v0.2.10.spec").read_text(encoding="utf-8"),"spec","exec"),
                  {"SPECPATH":str(base),"Analysis":capture})
         for skin,_ in cp.SKINS:
             root=base/"assets"/skin

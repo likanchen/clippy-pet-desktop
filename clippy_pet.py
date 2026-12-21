@@ -25,8 +25,6 @@ import time
 import tkinter as tk
 import urllib.error
 import urllib.request
-import urllib.parse
-import socket
 import webbrowser
 import zipfile
 
@@ -36,7 +34,13 @@ import clippy_ota
 from clippy_ota import (_parse_version, _is_newer, _short_err, _fetch_release_latest,
                         _pick_update_assets, _expected_sha256, _expected_digest,
                         _is_allowed_update_url, _sha256_of, _download_to,
-                        _apply_mirror, _notes_excerpt, _classify_update_error)
+                        _apply_mirror, _notes_excerpt, _release_notes_text,
+                        _classify_update_error)
+
+from clippy_win import (_set_dpi_awareness, _virtual_screen,
+                        _clean_child_env, _mei_pid_candidates)
+
+__all__ = ["_parse_version", "_notes_excerpt", "urllib"]
 
 # ---------------- 配置 ----------------
 BASE = os.path.dirname(os.path.abspath(__file__))
@@ -124,7 +128,7 @@ DEFAULT_SETTINGS_FILE = os.path.join(USER_DATA_DIR, "settings.json")
 LEGACY_SETTINGS_FILE = DEFAULT_SETTINGS_FILE
 
 # ---------------- OTA 更新（GitHub Releases） ----------------
-APP_VERSION = "0.2.9"
+APP_VERSION = "0.2.10"
 clippy_ota.USER_AGENT = "ClippyPet/%s" % APP_VERSION
 GITHUB_REPO = "likanchen/clippy-pet-desktop"
 GITHUB_API_LATEST = "https://api.github.com/repos/%s/releases/latest" % GITHUB_REPO
@@ -134,6 +138,7 @@ UPDATE_HTTP_TIMEOUT = 10                     # 网络超时（秒）
 UPDATE_STAGE_DIR = os.path.join(USER_DATA_DIR, "update")  # 下载暂存目录
 OTA_ACCENT = (37, 116, 214)                  # OTA 气泡主题色（标题蓝）
 DIAG_LOG = os.path.join(USER_DATA_DIR, "pet_diag.log")  # 统一诊断日志（frozen 也可见）
+DIAG_LOG_MAX_BYTES = 1 << 20                          # 单文件上限 1 MiB，超出轮转 .1
 logger = logging.getLogger("clippy_pet")
 
 
@@ -191,7 +196,8 @@ def _validate_settings(data):
         return {}
     out = {}
     for key in ("pin_on", "dnd_on", "water_enabled", "exercise_enabled",
-                "hotkey_on", "sound_on", "auto_check_update", "quiet_enabled"):
+                "hotkey_on", "sound_on", "auto_check_update", "quiet_enabled",
+                "quiet2_enabled"):
         if type(data.get(key)) is bool:
             out[key] = data[key]
     for key, choices in (("lang", ("zh", "en")),
@@ -213,6 +219,8 @@ def _validate_settings(data):
                         ("pos_y", -100000, 100000),
                         ("quiet_start", 0, 23),
                         ("quiet_end", 0, 23),
+                        ("quiet2_start", 0, 23),
+                        ("quiet2_end", 0, 23),
                         ("snooze_min", 1, 180)):
         v = data.get(key)
         if type(v) is int and lo <= v <= hi:
@@ -272,8 +280,26 @@ def _diag_paths():
     return paths
 
 
+_diag_rotated = False
+
+
+def _rotate_diag_once():
+    """本进程首次写诊断前做一次大小轮转，避免日志无限增长。"""
+    global _diag_rotated
+    if _diag_rotated:
+        return
+    _diag_rotated = True
+    for path in _diag_paths():
+        try:
+            if os.path.getsize(path) > DIAG_LOG_MAX_BYTES:
+                os.replace(path, path + ".1")
+        except OSError:
+            pass
+
+
 def _diag(msg):
     """追加一行诊断（版本/pid/可执行路径），任何失败都静默。"""
+    _rotate_diag_once()
     target = os.path.abspath(sys.executable if getattr(sys, "frozen", False)
                              else os.path.abspath(__file__))
     line = "[%s] %s pid=%s ver=%s exe=%s\n" % (
@@ -381,56 +407,6 @@ def _already_running_notice():
         pass
 
 
-def _set_dpi_awareness():
-    """Per-monitor DPI awareness（Win10 1703+），逐级降级；解决缩放屏发虚。"""
-    if sys.platform != "win32":
-        return
-    try:
-        import ctypes
-        try:
-            if ctypes.windll.user32.SetProcessDpiAwarenessContext(
-                    ctypes.c_void_p(-4)):
-                return
-        except Exception:
-            pass
-        try:
-            ctypes.windll.shcore.SetProcessDpiAwareness(2)
-        except Exception:
-            ctypes.windll.user32.SetProcessDPIAware()
-    except Exception:
-        logger.exception("DPI awareness setup failed")
-
-
-def _virtual_screen():
-    """多屏虚拟桌面矩形 (x0, y0, w, h)；取不到时退回主屏。"""
-    try:
-        import ctypes
-        u = ctypes.windll.user32
-        x, y = u.GetSystemMetrics(76), u.GetSystemMetrics(77)
-        w, h = u.GetSystemMetrics(78), u.GetSystemMetrics(79)
-        if w > 0 and h > 0:
-            return x, y, w, h
-    except Exception:
-        pass
-    return 0, 0, 1920, 1080
-
-
-_PYI_CHILD_ENV_VARS = ("_PYI_APPLICATION_HOME_DIR",
-                       "_PYI_PARENT_PROCESS_LEVEL",
-                       "_PYI_ARCHIVE_FILE", "_PYI_SPLASH_IPC",
-                       "_MEIPASS", "_MEIPASS2")
-
-
-def _clean_child_env(env=None):
-    """去掉 PyInstaller onefile 注入的子进程环境变量，返回新字典。
-    否则 OTA helper 启动的新 exe 会被 bootloader 当成旧实例的子进程，
-    不解包新 _MEI 而直接加载已被清理的旧 _MEI → Failed to load Python DLL。"""
-    out = dict(os.environ if env is None else env)
-    for key in _PYI_CHILD_ENV_VARS:
-        out.pop(key, None)
-    return out
-
-
 def _consume_update_failed_marker():
     """OTA 重启兜底失败时 helper 会留 marker；启动时读走并删，返回其版本号。"""
     path = os.path.join(UPDATE_STAGE_DIR, "update_failed.txt")
@@ -461,6 +437,19 @@ def _consume_update_success_marker():
         return None
 
 
+def _hotkey_conflict(hotkey_map, action, mods, key):
+    """返回把 (mods,key) 用在 action 上时冲突的动作名；无冲突返回 None。"""
+    mk = sorted(str(m).lower() for m in (mods or []))
+    kk = str(key or "").lower()
+    for other, combo in (hotkey_map or {}).items():
+        if other == action or not isinstance(combo, dict):
+            continue
+        om = sorted(str(m).lower() for m in (combo.get("mods") or []))
+        if om == mk and str(combo.get("key") or "").lower() == kk:
+            return other
+    return None
+
+
 def _hotkey_mod_flags(mods):
     """mods 列表 -> Win32 MOD_* 组合（含 MOD_NOREPEAT）。"""
     flags = 0x4000
@@ -478,14 +467,18 @@ _TR_OVERRIDES_APPLIED = False
 
 
 def _sweep_stale_mei(max_age_h=1.0):
-    """PyInstaller onefile 解包目录命名 _MEI<pid>；进程被强杀时残留，
-    pid 复用启动时会与残留目录碰撞导致 python310.dll 加载失败。
-    启动时清理「pid 已不存在（或确知死亡）且超过 max_age_h」的 _MEI* 目录；
+    """清理残留的 PyInstaller onefile 解包目录（_MEI*）。
+    仅删除「所有候选 pid 均不存活、非本进程 _MEIPASS、且超过 max_age_h」的目录；
     pid 存活或 OpenProcess 拒绝访问（可能是活进程）时跳过。"""
     try:
         import glob
         base = tempfile.gettempdir()
         now = time.time()
+        own = getattr(sys, "_MEIPASS", "") or ""
+        try:
+            own = os.path.normcase(os.path.abspath(own)) if own else ""
+        except Exception:
+            own = ""
         k32 = None
         if sys.platform == "win32":
             import ctypes
@@ -494,18 +487,25 @@ def _sweep_stale_mei(max_age_h=1.0):
             k32.OpenProcess.argtypes = [ctypes.c_uint, ctypes.c_int,
                                         ctypes.c_uint]
         for path in glob.glob(os.path.join(base, "_MEI*")):
-            pid_s = "".join(ch for ch in os.path.basename(path)[4:]
-                            if ch.isdigit())
-            if not pid_s:
+            if own and os.path.normcase(os.path.abspath(path)) == own:
                 continue
-            pid = int(pid_s)
+            pids = _mei_pid_candidates(os.path.basename(path))
+            if not pids:
+                continue
+            alive = False
             if k32 is not None:
-                h = k32.OpenProcess(0x1000, False, pid)
-                if h:
-                    k32.CloseHandle(h)
-                    continue                     # 进程存活，跳过
-                if ctypes.get_last_error() == 5:  # 拒绝访问：可能仍存活
-                    continue
+                for pid in pids:
+                    ctypes.set_last_error(0)
+                    h = k32.OpenProcess(0x1000, False, pid)
+                    if h:
+                        k32.CloseHandle(h)
+                        alive = True
+                        break                    # 进程存活，跳过
+                    if ctypes.get_last_error() == 5:  # 拒绝访问：可能仍存活
+                        alive = True
+                        break
+            if alive:
+                continue
             try:
                 if now - os.path.getmtime(path) < max_age_h * 3600:
                     continue
@@ -837,7 +837,7 @@ TR = {
         ],
         "btn_done": "喝过了 ", "btn_snooze": "{n}分钟后",
         "btn_off": "今天别再提醒", "btn_ex_done": "已活动 ",
-        "btn_pomo_next": "继续工作", "btn_pomo_stop": "结束", "btn_ok": "好",
+        "btn_pomo_next": "继续工作", "btn_pomo_stop": "结束",
         "pomo_running": "番茄钟已经在走啦！\n右键菜单可以停止。",
 "pomo_start":"番茄钟启动！专注工作 {n} 分钟。\n我会在这段时间里看着你哦～",
         "pomo_break": "工作辛苦啦！休息 {n} 分钟。\n喝口水、看看远处吧。",
@@ -942,6 +942,29 @@ TR = {
         "snooze_title": "稍后提醒",
         "snooze_label": "稍后提醒（分钟）",
         "snooze_saved": "稍后提醒已设为 {n} 分钟",
+
+        "ota_btn_cancel": "取消",
+        "ota_cancelled": "已取消更新下载",
+        "menu_quiet2": "第二安静时段设置...",
+        "menu_quiet2_on": "启用第二安静时段",
+        "quiet2_title": "第二安静时段",
+        "quiet2_saved": "第二安静时段已设置：\n{s} 时 至 {e} 时",
+        "quiet2_on_msg": "已开启第二安静时段",
+        "quiet2_off_msg": "已关闭第二安静时段",
+        "menu_reset_pos": "重置窗口位置",
+        "pos_reset_msg": "窗口位置已重置",
+        "menu_settings": "设置...",
+        "settings_hub_title": "设置",
+        "settings_hub_close": "关闭",
+        "settings_hotkeys": "快捷键设置...",
+        "hotkey_title": "快捷键设置",
+        "hotkey_press": "请按下新的组合键（需含 Ctrl/Shift/Alt）",
+        "hotkey_btn_edit": "修改",
+        "hotkey_btn_reset": "恢复默认",
+        "hotkey_btn_close": "关闭",
+        "hotkey_need_mod": "快捷键至少需要 Ctrl / Shift / Alt 之一",
+        "hotkey_conflict": "该组合键已被「{n}」使用",
+        "tray_toggle": "显示/隐藏 Clippy",
     },
     "en": {
         "bubble_title": "Clippy Assistant",
@@ -1005,7 +1028,7 @@ TR = {
         ],
         "btn_done": "Done ", "btn_snooze": "{n} min later",
         "btn_off": "Not today", "btn_ex_done": "Moved ",
-        "btn_pomo_next": "Next round", "btn_pomo_stop": "Stop", "btn_ok": "OK",
+        "btn_pomo_next": "Next round", "btn_pomo_stop": "Stop",
         "pomo_running": "A Pomodoro is already running!\nRight-click to stop it.",
 "pomo_start":"Pomodoro started! Focus for {n} minutes.\nI'll be watching you～",
         "pomo_break": "Great work! Take a {n}-minute break.\nDrink some water, look away.",
@@ -1110,6 +1133,29 @@ TR = {
         "snooze_title": "Snooze",
         "snooze_label": "Snooze (minutes)",
         "snooze_saved": "Snooze set to {n} minutes",
+
+        "ota_btn_cancel": "Cancel",
+        "ota_cancelled": "Update download cancelled",
+        "menu_quiet2": "Second quiet period...",
+        "menu_quiet2_on": "Enable second quiet period",
+        "quiet2_title": "Second quiet period",
+        "quiet2_saved": "Second quiet period set:\n{s}:00 - {e}:00",
+        "quiet2_on_msg": "Second quiet period: ON",
+        "quiet2_off_msg": "Second quiet period: OFF",
+        "menu_reset_pos": "Reset window position",
+        "pos_reset_msg": "Window position reset",
+        "menu_settings": "Settings...",
+        "settings_hub_title": "Settings",
+        "settings_hub_close": "Close",
+        "settings_hotkeys": "Hotkeys...",
+        "hotkey_title": "Hotkey settings",
+        "hotkey_press": "Press the new combination (needs Ctrl/Shift/Alt)",
+        "hotkey_btn_edit": "Edit",
+        "hotkey_btn_reset": "Reset defaults",
+        "hotkey_btn_close": "Close",
+        "hotkey_need_mod": "A hotkey needs at least one of Ctrl / Shift / Alt",
+        "hotkey_conflict": "Already used by {n}",
+        "tray_toggle": "Show/hide Clippy",
     },
 }
 
@@ -1846,6 +1892,10 @@ class ClippyPet:
         self._update_busy = False      # 检查/下载进行中（防重入）
         self._ota_downloading = False  # 下载进度轮询开关
         self._ota_job = None           # 自动检查 after 句柄
+        self._ota_cancel_event = None  # 下载取消事件
+        self._tray = None              # pystray 图标（可选）
+        self._tray_q = queue.Queue()
+        self._tray_hidden = False      # 托盘隐藏了宠物
         self.update_mirror = self._s.get("update_mirror", "")
         self.update_check_hours = self._s.get("update_check_hours", 24)
         self._pending_skin_dl = ""
@@ -1858,6 +1908,9 @@ class ClippyPet:
         self.quiet_enabled = self._s.get("quiet_enabled", False)
         self.quiet_start = self._s.get("quiet_start", 22)
         self.quiet_end = self._s.get("quiet_end", 8)
+        self.quiet2_enabled = self._s.get("quiet2_enabled", False)
+        self.quiet2_start = self._s.get("quiet2_start", 12)
+        self.quiet2_end = self._s.get("quiet2_end", 13)
         self.snooze_min = self._s.get("snooze_min", SNOOZE_MIN)
         self._reminders_paused_until = 0.0
 
@@ -1902,6 +1955,7 @@ class ClippyPet:
         self._reschedule_all(first_run=True)
         self._start_hotkeys()
         self._listen_wake()
+        self._tray_init()
         if self.dnd_on:
             self._check_fullscreen()
         self.root.protocol("WM_DELETE_WINDOW", self.quit)
@@ -1934,6 +1988,9 @@ class ClippyPet:
             "quiet_enabled": self.quiet_enabled,
             "quiet_start": self.quiet_start,
             "quiet_end": self.quiet_end,
+            "quiet2_enabled": self.quiet2_enabled,
+            "quiet2_start": self.quiet2_start,
+            "quiet2_end": self.quiet2_end,
             "snooze_min": self.snooze_min,
         }
         for _k in ("pos_x", "pos_y"):
@@ -2119,6 +2176,7 @@ class ClippyPet:
             self._start_hotkey_poll()
 
     def _hk_wndproc_cb(self, hwnd, msg, wp, lp):
+        import ctypes
         user32 = ctypes.windll.user32
         if msg == 0x0312:                      # WM_HOTKEY
             action = self._hk_ids.get(int(wp) & 0xFFFF)
@@ -2254,8 +2312,101 @@ class ClippyPet:
             self.say(self.tr("hotkey_off_msg"), auto_hide_ms=3000)
 
     def _hotkey_settings(self):
-        """快捷键映射不可编辑（已移除自定义 UI），保留默认映射。"""
-        pass
+        """快捷键映射编辑：点击「修改」后按下新组合键。"""
+        top = tk.Toplevel(self.root)
+        top.title(self.tr("hotkey_title"))
+        top.resizable(False, False)
+        top.attributes("-topmost", True)
+        vx, vy, sw, sh = _virtual_screen()
+        top.geometry("+%d+%d" % (vx + sw - 430, vy + sh - 400))
+        rows = {}
+        status = tk.StringVar(value="")
+
+        def fmt(combo):
+            return "+".join(list(combo.get("mods", [])) + [combo.get("key", "")])
+
+        grid = tk.Frame(top, padx=12, pady=10)
+        grid.pack()
+
+        def apply_hotkeys():
+            self._save_settings()
+            if self.hotkey_on:
+                self._start_hotkeys()
+
+        def refresh():
+            for a, lbl in rows.items():
+                lbl.configure(text=fmt(self.hotkey_map.get(a, {})))
+
+        def make_capture(action, lbl):
+            def on_key(e):
+                keysym = str(e.keysym)
+                if keysym in ("Shift_L", "Shift_R", "Control_L", "Control_R",
+                              "Alt_L", "Alt_R", "Win_L", "Win_R",
+                              "Super_L", "Super_R"):
+                    return "break"
+                mods = []
+                if e.state & 0x4:
+                    mods.append("Ctrl")
+                if e.state & 0x1:
+                    mods.append("Shift")
+                if e.state & 0x8:
+                    mods.append("Alt")
+                if not mods:
+                    status.set(self.tr("hotkey_need_mod"))
+                    return "break"
+                key = keysym.lower() if len(keysym) == 1 else keysym
+                if not self._key_vk(key):
+                    return "break"
+                other = _hotkey_conflict(self.hotkey_map, action, mods, key)
+                if other:
+                    status.set(self.tr("hotkey_conflict",
+                                       n=self.tr("act_" + other)))
+                    return "break"
+                self.hotkey_map[action] = {"mods": mods, "key": key}
+                apply_hotkeys()
+                refresh()
+                status.set("")
+                top.unbind_all("<KeyPress>")
+                return "break"
+
+            lbl.configure(text=self.tr("hotkey_press"))
+            try:
+                top.unbind_all("<KeyPress>")
+            except Exception:
+                pass
+            top.bind_all("<KeyPress>", on_key)
+            top.focus_force()
+            status.set(self.tr("hotkey_press"))
+
+        for i, action in enumerate(HOTKEY_ACTIONS):
+            tk.Label(grid, text=self.tr("act_" + action), anchor="w",
+                     width=12).grid(row=i, column=0, sticky="w", pady=3)
+            lbl = tk.Label(grid, text="", width=18, anchor="w",
+                           font=("Consolas", 10))
+            lbl.grid(row=i, column=1, sticky="w", padx=6)
+            rows[action] = lbl
+            tk.Button(grid, text=self.tr("hotkey_btn_edit"), width=8,
+                      command=lambda a=action, l=lbl: make_capture(a, l)
+                      ).grid(row=i, column=2, padx=4)
+        refresh()
+        tk.Label(top, textvariable=status, fg="#B00020").pack(padx=10)
+        bar = tk.Frame(top)
+        bar.pack(pady=8)
+
+        def reset_defaults():
+            self.hotkey_map = {a: {"mods": list(v["mods"]), "key": v["key"]}
+                               for a, v in DEFAULT_HOTKEYS.items()}
+            apply_hotkeys()
+            refresh()
+            status.set("")
+
+        tk.Button(bar, text=self.tr("hotkey_btn_reset"), width=12,
+                  command=reset_defaults).pack(side="left", padx=4)
+        tk.Button(bar, text=self.tr("hotkey_btn_close"), width=8,
+                  command=top.destroy).pack(side="left", padx=4)
+        top.bind("<Escape>", lambda _e: top.destroy())
+        top.protocol("WM_DELETE_WINDOW", lambda: (top.unbind_all("<KeyPress>"),
+                                                  top.destroy()))
 
     # ---------- 全屏免打扰 ----------
     def _toggle_dnd(self):
@@ -2412,7 +2563,7 @@ class ClippyPet:
             if not user32.GetMonitorInfoW(mon, ctypes.byref(mi)):
                 return False
             m = mi.rcMonitor
-            return self._rect_covers_monitor(
+            return ClippyPet._rect_covers_monitor(
                 rect.left, rect.top, rect.right, rect.bottom,
                 m.left, m.top, m.right, m.bottom)
         except Exception:
@@ -2901,12 +3052,17 @@ class ClippyPet:
         until = getattr(self, "_reminders_paused_until", 0.0) or 0.0
         if until > now:
             return max(1000, int((until - now) * 1000))
-        if getattr(self, "quiet_enabled", False):
-            sec = _quiet_seconds_left(now, getattr(self, "quiet_start", 22),
-                                      getattr(self, "quiet_end", 8))
+        defer = 0
+        for enabled_key, start_key, end_key, dflt in (
+                ("quiet_enabled", "quiet_start", "quiet_end", (22, 8)),
+                ("quiet2_enabled", "quiet2_start", "quiet2_end", (12, 13))):
+            if not getattr(self, enabled_key, False):
+                continue
+            sec = _quiet_seconds_left(now, getattr(self, start_key, dflt[0]),
+                                      getattr(self, end_key, dflt[1]))
             if sec > 0:
-                return max(1000, sec * 1000)
-        return 0
+                defer = max(defer, max(1000, sec * 1000))
+        return defer
 
     def _alert(self, semantic):
         if self._dnd_active:      # 全屏免打扰：不响铃、不表演
@@ -3090,7 +3246,8 @@ class ClippyPet:
             accent=None, priority=10):
         """显示气泡。priority 高者优先：低优先级不会顶掉正在显示的高优先级气泡，
         而是排队（_bubble_queue），等高优先级气泡关闭后再显示。"""
-        if self._dnd_active or self._quitting:
+        if (self._dnd_active or self._quitting
+                or getattr(self, "_tray_hidden", False)):
             return
         cur_prio = getattr(self, "_bubble_prio", 0)
         if self.bubble is not None and priority < cur_prio:
@@ -3138,7 +3295,8 @@ class ClippyPet:
 
     def _drain_bubbles(self):
         """气泡关闭后弹出队列里优先级最高的待显示消息。"""
-        if (self._quitting or self._dnd_active or self.bubble is not None):
+        if (self._quitting or self._dnd_active or self.bubble is not None
+                or getattr(self, "_tray_hidden", False)):
             return
         q = getattr(self, "_bubble_queue", None)
         if not q:
@@ -3186,6 +3344,8 @@ class ClippyPet:
             self._on_ota_page()
         elif key == "ota_later":
             self._on_ota_later()
+        elif key == "ota_cancel":
+            self._on_ota_cancel()
 
     # ---------- 菜单 ----------
 
@@ -3218,6 +3378,12 @@ class ClippyPet:
                            variable=self.quiet_var, command=self._toggle_quiet)
         rm.add_command(label=self.tr("menu_quiet"),
                        command=self._quiet_settings)
+        self.quiet2_var = tk.BooleanVar(value=self.quiet2_enabled)
+        rm.add_checkbutton(label=self.tr("menu_quiet2_on"),
+                           variable=self.quiet2_var,
+                           command=self._toggle_quiet2)
+        rm.add_command(label=self.tr("menu_quiet2"),
+                       command=self._quiet2_settings)
         pmenu = tk.Menu(rm, tearoff=0)
         for mins, key in ((30, "pause_30"), (60, "pause_60"),
                           (120, "pause_120")):
@@ -3264,6 +3430,9 @@ class ClippyPet:
                                compound="left", variable=self.skin_var,
                                command=lambda s=sid: self._set_skin(s))
         am.add_cascade(label=self.tr("menu_skin"), menu=sk)
+        am.add_separator()
+        am.add_command(label=self.tr("menu_reset_pos"),
+                       command=self._reset_position)
         m.add_cascade(label=self.tr("menu_appearance"), menu=am)
 
         # ---- 窗口与系统：置顶/免打扰/自启/快捷键/声音/更新 ----
@@ -3281,6 +3450,8 @@ class ClippyPet:
         wm.add_checkbutton(label=self.tr("menu_hotkey"),
                            variable=self.hotkey_var,
                            command=self._toggle_hotkey)
+        wm.add_command(label=self.tr("settings_hotkeys"),
+                       command=self._hotkey_settings)
         self.sound_var = tk.BooleanVar(value=self.sound_on)
         wm.add_checkbutton(label=self.tr("menu_sound"),
                            variable=self.sound_var,
@@ -3312,6 +3483,8 @@ class ClippyPet:
 
         # ---- 其他 ----
         m.add_separator()
+        m.add_command(label=self.tr("menu_settings"),
+                      command=self._settings_hub)
         m.add_command(label=self.tr("menu_greet"), command=self._greet)
         m.add_command(label=self.tr("menu_about"), command=self._about)
         m.add_command(label=self.tr("menu_lang"), command=self._toggle_lang)
@@ -3442,6 +3615,8 @@ class ClippyPet:
         self.sound_choice_var.set(self.sound_choice)
         if hasattr(self, "quiet_var"):
             self.quiet_var.set(self.quiet_enabled)
+        if hasattr(self, "quiet2_var"):
+            self.quiet2_var.set(self.quiet2_enabled)
         if hasattr(self, "auto_update_var"):
             self.auto_update_var.set(self.auto_check_update)
         self.menu.tk_popup(event.x_root, event.y_root)
@@ -3560,6 +3735,38 @@ class ClippyPet:
         self.say(self.tr("quiet_on_msg" if self.quiet_enabled else "quiet_off_msg"),
                  auto_hide_ms=3000)
 
+    def _quiet2_settings(self):
+        SettingsDialog(
+            self.root,
+            title=self.tr("quiet2_title"),
+            work_label=self.tr("quiet_start_label"),
+            break_label=self.tr("quiet_end_label"),
+            work=self.quiet2_start, brk=self.quiet2_end,
+            ok_text=self.tr("btn_ok"), cancel_text=self.tr("btn_cancel"),
+            on_ok=self._apply_quiet2_settings,
+            clippy_pos=(self.root.winfo_rootx(), self.root.winfo_rooty()),
+            vmin=0, vmax=23,
+        )
+
+    def _apply_quiet2_settings(self, start, end):
+        self.quiet2_start, self.quiet2_end = int(start), int(end)
+        self._save_settings()
+        self.say(self.tr("quiet2_saved", s=start, e=end), auto_hide_ms=4500)
+
+    def _toggle_quiet2(self):
+        self.quiet2_enabled = self.quiet2_var.get()
+        self._save_settings()
+        self.say(self.tr("quiet2_on_msg" if self.quiet2_enabled
+                         else "quiet2_off_msg"), auto_hide_ms=3000)
+
+    def _reset_position(self):
+        """把宠物放回主屏右下角并持久化位置。"""
+        self.pos_x = None
+        self.pos_y = None
+        self._place_bottom_right()
+        self._save_settings()
+        self.say(self.tr("pos_reset_msg"), auto_hide_ms=3000)
+
     def _snooze_settings(self):
         SettingsDialog(
             self.root,
@@ -3621,6 +3828,116 @@ class ClippyPet:
         if not self._dnd_active:
             self.say(self.tr("wake_msg"), auto_hide_ms=4000)
             self.play(self._a("wave"), on_done=self._idle_next)
+
+    # ---------- 托盘图标（pystray，可选） / 设置中心 ----------
+    def _tray_init(self):
+        if sys.platform != "win32":
+            return
+        try:
+            import pystray
+            from PIL import Image
+        except Exception:
+            logger.exception("tray unavailable")
+            return
+        try:
+            image = Image.open(os.path.join(DATA_DIR, "clippy.ico")).convert("RGBA")
+            image = image.resize((32, 32))
+        except Exception:
+            logger.exception("tray icon image failed")
+            image = Image.new("RGBA", (32, 32), (37, 116, 214, 255))
+
+        def post(action):
+            self._tray_q.put(action)
+
+        menu = pystray.Menu(
+            pystray.MenuItem(lambda item: self.tr("tray_toggle"),
+                             lambda icon, item: post("toggle")),
+            pystray.MenuItem(lambda item: self.tr("menu_check_update"),
+                             lambda icon, item: post("update")),
+            pystray.Menu.SEPARATOR,
+            pystray.MenuItem(lambda item: self.tr("menu_exit"),
+                             lambda icon, item: post("quit")),
+        )
+        try:
+            self._tray = pystray.Icon("ClippyPet", image, "Clippy Pet", menu)
+            self._tray.run_detached()
+            _diag("TRAY started")
+            self.root.after(400, self._tray_pump)
+        except Exception:
+            logger.exception("tray start failed")
+            self._tray = None
+
+    def _tray_pump(self):
+        if self._quitting:
+            return
+        try:
+            while True:
+                action = self._tray_q.get_nowait()
+                if action == "toggle":
+                    self._tray_toggle_pet()
+                elif action == "update":
+                    self._check_updates(manual=True)
+                elif action == "quit":
+                    self.quit()
+        except queue.Empty:
+            pass
+        self.root.after(300, self._tray_pump)
+
+    def _tray_toggle_pet(self):
+        try:
+            if getattr(self, "_tray_hidden", False):
+                self._tray_hidden = False
+                self.root.deiconify()
+                if self.pin_on:
+                    self.root.wm_attributes("-topmost", True)
+            else:
+                self._tray_hidden = True
+                if self.bubble is not None:
+                    try:
+                        self.bubble.hide()
+                    except Exception:
+                        pass
+                self.root.withdraw()
+        except tk.TclError:
+            pass
+
+    def _settings_hub(self):
+        top = tk.Toplevel(self.root)
+        top.title(self.tr("settings_hub_title"))
+        top.resizable(False, False)
+        top.attributes("-topmost", True)
+        vx, vy, sw, sh = _virtual_screen()
+        top.geometry("+%d+%d" % (vx + sw - 380, vy + sh - 500))
+        body = tk.Frame(top, padx=14, pady=10)
+        body.pack(fill="both", expand=True)
+
+        def header(key):
+            tk.Label(body, text=self.tr(key),
+                     font=("Microsoft YaHei UI", 10, "bold")).pack(
+                         anchor="w", pady=(6, 2))
+
+        def item(key, cmd):
+            tk.Button(body, text=self.tr(key), width=26, anchor="w",
+                      command=cmd).pack(fill="x", pady=1)
+
+        header("menu_reminders")
+        item("menu_water_settings", self._water_settings)
+        item("menu_ex_settings", self._exercise_settings)
+        item("menu_snooze", self._snooze_settings)
+        item("menu_quiet", self._quiet_settings)
+        item("menu_quiet2", self._quiet2_settings)
+        header("menu_pomodoro")
+        item("menu_pomo_settings", self._pomo_settings)
+        header("menu_window")
+        item("settings_hotkeys", self._hotkey_settings)
+        item("menu_mirror", self._mirror_settings)
+        item("menu_check_update", lambda: self._check_updates(manual=True))
+        item("menu_reset_pos", self._reset_position)
+        bar = tk.Frame(top)
+        bar.pack(pady=(0, 10))
+        tk.Button(bar, text=self.tr("settings_hub_close"), width=10,
+                  command=top.destroy).pack()
+        top.bind("<Escape>", lambda _e: top.destroy())
 
     # ---------- v0.3.0 皮肤按需下载 ----------
     def _skin_dir(self, sid):
@@ -3799,7 +4116,7 @@ class ClippyPet:
                 "html_url": str(release.get("html_url")
                                 or GITHUB_RELEASES_PAGE),
                 "assets": release.get("assets") or [],
-                "notes": _notes_excerpt(release.get("body")),
+                "notes": _release_notes_text(release.get("body")),
             }
             if not manual and self._dnd_active:
                 return                       # 免打扰期间不弹窗
@@ -3863,8 +4180,11 @@ class ClippyPet:
         url = str(exe["browser_download_url"])
         name = str(exe.get("name") or "ClippyPet-update.exe")
         _diag("OTA-DL start tag=%s url=%s" % (tag, url))
+        cancel = threading.Event()
+        self._ota_cancel_event = cancel
+        dl_buttons = [(self.tr("ota_btn_cancel"), "ota_cancel")]
         self._ota_say(self.tr("ota_downloading", n=tag.lstrip("vV"), pct=0),
-                      auto_hide_ms=None)
+                      buttons=dl_buttons, auto_hide_ms=None)
         state = {"pct": 0, "shown": -10, "tries": 0}
         urls = [url] if _is_allowed_update_url(url) else []
         mirrored = _apply_mirror(url, self.update_mirror)
@@ -3885,7 +4205,8 @@ class ClippyPet:
                 try:
                     _download_to(u, dest,
                                  progress_cb=lambda p:
-                                 state.__setitem__("pct", p))
+                                 state.__setitem__("pct", p),
+                                 cancel=cancel)
                     break
                 except Exception as e:
                     last = e
@@ -3902,7 +4223,7 @@ class ClippyPet:
                         raise RuntimeError("unsafe checksum url")
                     sums_path = os.path.join(UPDATE_STAGE_DIR,
                                              "SHA256SUMS.txt")
-                    _download_to(sums_url, sums_path)
+                    _download_to(sums_url, sums_path, cancel=cancel)
                     with open(sums_path, encoding="utf-8",
                               errors="replace") as f:
                         expected = _expected_sha256(f.read(), name)
@@ -3926,16 +4247,19 @@ class ClippyPet:
                 if state["tries"] > 1:
                     txt += "\n（第 %d/%d 次尝试）" % (state["tries"],
                                                   len(urls))
-                self._ota_say(txt, auto_hide_ms=None)
+                self._ota_say(txt, buttons=dl_buttons, auto_hide_ms=None)
             self.root.after(600, poll)
 
         def on_done(dest, err):
             self._ota_downloading = False
             self._update_busy = False
+            self._ota_cancel_event = None
             if err is not None:
                 logger.warning("Update download failed: %s", err)
                 _diag("OTA-DL-FAIL %s" % _short_err(err))
-                if "sha256" in str(err).lower() or "checksum" in str(err).lower():
+                if "cancelled" in str(err).lower():
+                    self._ota_say(self.tr("ota_cancelled"), auto_hide_ms=4000)
+                elif "sha256" in str(err).lower() or "checksum" in str(err).lower():
                     self._ota_say(self.tr("ota_verify_fail"),
                                   auto_hide_ms=8000)
                 else:
@@ -3950,6 +4274,12 @@ class ClippyPet:
         self._ota_downloading = True
         self._bg_call(work, on_done)
         self.root.after(600, poll)
+
+    def _on_ota_cancel(self):
+        ev = getattr(self, "_ota_cancel_event", None)
+        if ev is not None and getattr(self, "_ota_downloading", False):
+            ev.set()
+            _diag("OTA-DL cancel requested")
 
     def _ota_install(self, tag, staged):
         """写辅助脚本：等本进程退出 → 放新 exe → 重启（onefile 包）。
@@ -4035,6 +4365,12 @@ class ClippyPet:
             return
         self._quitting = True
         self._stop_hotkey_poll()
+        if getattr(self, "_tray", None) is not None:
+            try:
+                self._tray.stop()
+            except Exception:
+                pass
+            self._tray = None
         self._skin_switching = False
         self._pending_skin = None
         if self.bubble is not None:

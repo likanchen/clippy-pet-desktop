@@ -1,0 +1,5 @@
+# 运行与构建依赖（版本固定，保证 CI 与本地构建一致）
+Pillow==12.3.0
+pystray==0.19.5
+PyInstaller==6.17.0
+pyflakes==4.0.3
