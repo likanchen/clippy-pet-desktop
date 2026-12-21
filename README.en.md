@@ -23,7 +23,8 @@ This project uses **DeepSeekV4-Flash-0731** for vibe coding.
 ### 💧 Reminders
 - **Water reminder**: every 45 minutes by default (interval editable in settings), `Alert` animation + classic yellow bubble + chime
 - **Exercise reminder**: every 60 minutes by default, `GetAttention` animation + bubble
-- Right-click menu to **toggle**, **set the interval** (Clippy-style bubble dialog), or snooze 10 minutes
+- Right-click menu to **toggle**, **set the interval** (Clippy-style bubble dialog), and configure the **snooze duration** (1–180 min)
+- **Quiet hours**: configurable start/end hour (across midnight, e.g. 22:00–08:00); reminders are silently deferred. Also supports a temporary pause for 30 min / 1 h / 2 h
 - Silently skipped during fullscreen DND and deferred to the next cycle
 
 ### 🍅 Pomodoro
@@ -47,18 +48,22 @@ This project uses **DeepSeekV4-Flash-0731** for vibe coding.
 - **Fullscreen DND**: auto-hides the pet and silences reminders when a true fullscreen app is detected (video/game/presentation), auto-restores on exit; **takes priority over always-on-top** — hides even when pinned, including Chrome F11 fullscreen
 - **Launch at startup** (HKCU registry, user-level, no admin needed)
 - **Resize**: 100% – 400%
+- **Remember window position**: saved after dragging and restored at startup, clamped into the virtual desktop across monitors
+- **High-DPI & multi-monitor**: per-monitor DPI awareness; bubbles always follow the monitor the pet is actually on
 
 ### 🌐 Misc
 - **Chinese/English menu toggle**
 - Left-drag / double-click surprise / hover wave
 - **Exit animation**: plays the current skin's "Goodbye" before quitting
-- **Settings persistence**: all settings auto-saved to `%LOCALAPPDATA%\ClippyPet\settings.json`, restored on restart
+- **Settings persistence**: all settings auto-saved to `settings.json` next to the exe/script (with a `.bak` backup, restored automatically if corrupt)
+- **Bubble priorities**: OTA prompts and button-bearing reminders / Pomodoro completion are not clobbered by ordinary toasts; ordinary messages wait in a queue
+- **Auto update**: right-click "Check for updates" / "Auto-check for updates", with 6/12/24 h interval and mirror prefix; the OTA bubble offers "Update now / Release page / Later"
 - Natural idle animation: each idle pose shows for 2.5–4.5 s, then transitions gracefully through the closing frames
 
 ## 🚀 Run
 
 ### Option 1: Run the exe (recommended)
-Build output is the single file `dist/ClippyPet-v0.2.7.exe` (onefile) — double-click to run. **No Python needed**; the single file runs directly.
+Build output is the single file `dist/ClippyPet-v0.2.8.exe` (onefile) — double-click to run. **No Python needed**; the single file runs directly.
 
 ### Option 2: Run from source
 ```bash
@@ -78,9 +83,9 @@ Water/exercise reminders (toggle + settings), Pomodoro (start/stop/settings), pe
 ## 🛠 Build the exe
 
 ```bash
-python -m PyInstaller --noconfirm --clean ClippyPet-v0.2.7.spec
+python -m PyInstaller --noconfirm --clean ClippyPet-v0.2.8.spec
 ```
-- Output: `dist/ClippyPet-v0.2.7.exe` (onefile, bundles all skin assets)
+- Output: `dist/ClippyPet-v0.2.8.exe` (onefile, bundles all skin assets)
 - Generate icon: `python make_icon.py` (creates `clippy.ico` from Clippy's first frame)
 - Settings and rotating error logs live in `%LOCALAPPDATA%\ClippyPet\`. On first launch, legacy settings beside the exe/source are migrated; the old file is retained.
 
@@ -93,7 +98,7 @@ clippy-pet/
 │   ├── <skin>/        # 10 skins: frames/*.png sprite frames + animations.json
 │   └── dl/skins/<skin>/     # Original official assets (agent.js + map.png)
 ├── extract_skins.py         # Skin extraction script (rebuilds assets/<skin>/ from raw assets)
-├── ClippyPet-v0.2.7.spec   # PyInstaller build config
+├── ClippyPet-v0.2.8.spec   # PyInstaller build config
 ├── make_icon.py             # exe icon generator
 ├── launch.py                # Background launcher (Task Scheduler based, survives terminal cleanup)
 ├── run_clippy-pet.bat       # No-console startup script (via Task Scheduler)
@@ -125,3 +130,10 @@ python -m unittest discover -s tests -v
 ```
 
 Run the `*_test.py` Windows/Tk desktop scripts under `tests/` as separate processes (e.g. `python tests\smoke_test.py`).
+
+## Dual packages & update notes
+
+- **Dual packages**: `ClippyPet-v0.2.8-windows.zip` is the single-file onefile build (double-click to run; the OTA upgrade target); `ClippyPet-v0.2.8-windows-dir.zip` is the onedir build (no per-launch extraction, faster startup).
+- **Update mirror**: If GitHub is unreachable, set a mirror prefix in `settings.json`, e.g. `"update_mirror": "https://ghproxy.net"`; downloads fall back to the mirror automatically.
+- **Community translation**: Drop `tr_zh.json` / `tr_en.json` next to the exe (or in the user data dir) to override built-in strings.
+- **Signing notice**: Builds are unsigned; SmartScreen/Defender may warn on first run - choose "Run anyway" or allow-list it. Unrelated to file integrity.

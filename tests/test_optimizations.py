@@ -64,6 +64,19 @@ def pet():
     x.auto_check_update = True
     x.last_update_check = ""
     x.ota_dismissed = ""
+    x.update_mirror = ""
+    x.update_check_hours = 24
+    x.quiet_enabled = False
+    x.quiet_start = 22
+    x.quiet_end = 8
+    x.snooze_min = 10
+    x._reminders_paused_until = 0.0
+    x._bubble_prio = 0
+    x._bubble_queue = []
+    x._say_swapping = False
+    x.pos_x = None
+    x.pos_y = None
+    x._drag_moved = False
     x.water_enabled = x.exercise_enabled = True
     x.water_interval = 45 * 60000
     x.exercise_interval = 60 * 60000
@@ -227,14 +240,14 @@ class OptimizationTests(unittest.TestCase):
         class BuildComplete(Exception): pass
         def capture(*args,**kwargs):
             entries=kwargs["datas"]
-            self.assertEqual(len(entries),20)
+            self.assertEqual(len(entries),2)   # onefile 只内置默认皮肤
             for src,dst in entries:
                 self.assertTrue(Path(src).exists(),src)
                 self.assertNotIn("skins",Path(dst).parts)
                 self.assertNotIn("dl",Path(dst).parts)
             raise BuildComplete()
         with self.assertRaises(BuildComplete):
-            exec(compile((base/"ClippyPet-v0.2.7.spec").read_text(encoding="utf-8"),"spec","exec"),
+            exec(compile((base/"ClippyPet-v0.2.8.spec").read_text(encoding="utf-8"),"spec","exec"),
                  {"SPECPATH":str(base),"Analysis":capture})
         for skin,_ in cp.SKINS:
             root=base/"assets"/skin

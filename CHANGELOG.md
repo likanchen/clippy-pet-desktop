@@ -2,6 +2,41 @@
 
 Clippy 桌面宠物（likanchen/clippy-pet-desktop）发布记录。
 
+
+
+
+
+
+
+
+## [v0.2.8] — 2026-12-21（OTA 可靠性、体验与工程全面改进）
+
+### 新增
+- OTA 更新强化：单实例唤起（再次启动通过命名事件唤起已运行实例）、皮肤按需下载（onefile 只内置默认皮肤，其余皮肤从 Release 按需下载并校验 SHA-256）、菜单可设置更新镜像前缀与自动检查间隔（6/12/24h）、OTA 气泡展示 Release notes 首行、检查失败区分网络/限流文案。
+- 提醒增强：安静时段（可设置起止小时，跨午夜）、临时暂停（30 分钟 / 1 小时 / 2 小时 / 恢复）、稍后提醒时长可配置（1–180 分钟，默认 10）。
+- 窗口位置持久化：拖动结束保存坐标，下次启动恢复并夹紧到虚拟桌面；无有效坐标时仍回到底部右侧。
+- 气泡优先级队列：高优先级提示（OTA、带按钮的喝水/锻炼提醒、番茄钟完成）不会被普通 toast 顶掉，低优先级消息排队等待显示。
+- 快捷键改为 RegisterHotKey 事件驱动（空闲零轮询），注册失败自动回退轮询；Per-monitor DPI awareness + 多屏虚拟桌面摆放。
+- 社区翻译覆盖：exe 目录或用户数据目录放 `tr_<lang>.json` 即可覆盖内置字符串。
+
+### 修复
+- OTA 辅助脚本加固：等待所有同名进程退出（修复 bootloader 父/子进程竞态导致的 `Failed to load Python DLL`）、覆盖重试 3 次、`install.lock` 互斥与失败路径清理、`start` 失败时改 explorer 启动再校验、仍失败写 `update_failed.txt` 并由下次启动提示；原地覆盖升级增加 `.bak` 回滚与 `install.log` 日志，版本命名升级在新进程成功后清理旧 exe 并把自启项改指新路径。
+- OTA 下载与校验：断点续传（206 追加 / 200 重下）、`Content-Length` 完整性检查、优先校验 GitHub API asset `digest`、下载地址限定 HTTPS GitHub 域、缺少校验值（digest 与 SHA256SUMS 都没有）时拒绝安装、校验错误统一提示。
+- 自动检查记录检查日期（发现新版未处理时不会每次启动都重查重弹）；下载中手动点「检查更新」提示「正在下载更新」而不是「正在检查」。
+- 启动清理残留 `_MEI*` 解包目录、残留 `install.lock`、单帧动画崩溃；资源加载失败给出友好对话框与诊断日志；未捕获异常写诊断日志。
+- 设置保存前备份为 `settings.json.bak`，`settings.json` 损坏时自动读取备份恢复。
+
+### 工程
+- 拆分 OTA 纯逻辑到 `clippy_ota.py`（版本比较 / 资产选择 / 下载 / 校验 / 错误分类），`clippy_pet.py` 重新导出保持兼容。
+- PyInstaller spec 排除未使用的 numpy/scipy/pandas/matplotlib，缩小体积、加快 onefile 启动。
+- 发布：onefile 单文件 + onedir 目录包双包，`make_release.py` 本地一键发布，`make_artifacts.py` 供 CI 打包；新增 GitHub Actions `ci.yml`（无头测试 + GUI 冒烟）与 `release.yml`（打 tag 自动构建并发布 Release）。
+- 统一诊断日志 `%LOCALAPPDATA%\ClippyPet\pet_diag.log`（另写 exe 同目录）；新增 20 个回归测试（`tests/test_v028_plus.py`），无头套件 96 个全部通过。
+- 打包 spec 随版本号改名（`ClippyPet-v0.2.8.spec` / `ClippyPet-v0.2.8-dir.spec`）。
+
+### 下载
+Windows 用户下载 `ClippyPet-v0.2.8-windows.zip`（单文件 onefile，双击即用、OTA 升级目标）或 `ClippyPet-v0.2.8-windows-dir.zip`（目录包，启动免解包），无需安装 Python。
+
+
 ## [v0.2.7] — 2026-12-20（OTA 自动更新）
 
 ### 新增

@@ -103,6 +103,11 @@ class AssetTests(unittest.TestCase):
 
 
 class FakeResp(io.BytesIO):
+    status = 200
+
+    def getcode(self):
+        return self.status
+
     def __init__(self, payload):
         super().__init__(payload)
         self.headers = {"Content-Length": str(len(payload))}

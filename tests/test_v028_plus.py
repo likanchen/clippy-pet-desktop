@@ -1,0 +1,413 @@
+# -*- coding: utf-8 -*-
+"""v0.2.8 之后的 P0/P1/P2 回归：下载完整性 / asset digest / URL 白名单 /
+自动检查日期节流 / 助手备份回滚与日志 / 气泡优先级队列 / 安静时段 / 暂停提醒 /
+可配置稍后提醒 / 窗口位置持久化 / 设置备份恢复。纯逻辑，无桌面无网络。"""
+import io
+import json
+import os
+import sys
+import tempfile
+import time
+import types
+import unittest
+from pathlib import Path
+from unittest.mock import Mock, patch
+
+sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+import clippy_pet as cp
+
+
+class FakeRoot:
+    """最小 Tk 根窗口替身：调度器 + geometry/尺寸。"""
+
+    def __init__(self, width=100, height=80):
+        self.jobs = {}
+        self.serial = 0
+        self.geometry_str = ""
+        self._w, self._h = width, height
+
+    def after(self, delay, callback):
+        self.serial += 1
+        self.jobs[self.serial] = (delay, callback)
+        return self.serial
+
+    def after_cancel(self, token):
+        self.jobs.pop(token, None)
+
+    def run(self, token):
+        _, callback = self.jobs.pop(token)
+        callback()
+
+    def update_idletasks(self):
+        pass
+
+    def winfo_width(self):
+        return self._w
+
+    def winfo_height(self):
+        return self._h
+
+    def winfo_rootx(self):
+        return 100
+
+    def winfo_rooty(self):
+        return 200
+
+    def winfo_x(self):
+        return 0
+
+    def winfo_y(self):
+        return 0
+
+    def geometry(self, value=None):
+        if value is not None:
+            self.geometry_str = value
+        return self.geometry_str
+
+
+def pet():
+    x = cp.ClippyPet.__new__(cp.ClippyPet)
+    x.root = FakeRoot()
+    x._quitting = x._dnd_active = x._skin_switching = False
+    x._update_busy = False
+    x._ota_downloading = False
+    x._ota = None
+    x._ota_job = None
+    x.auto_check_update = True
+    x.last_update_check = ""
+    x.ota_dismissed = ""
+    x.update_mirror = ""
+    x.update_check_hours = 24
+    x.tr = lambda k, **kw: k
+    x.say = Mock()
+    x._ota_say = Mock()
+    x._save_settings = Mock()
+    x.bubble = None
+    x._bubble_prio = 0
+    x._bubble_queue = []
+    x._say_swapping = False
+    x.size = (100, 100)
+    x.pos_x = None
+    x.pos_y = None
+    x._drag_moved = False
+    x._drag = None
+    x.water_enabled = x.exercise_enabled = True
+    x.water_interval = 25 * 60000
+    x.exercise_interval = 30 * 60000
+    x.water_job = x.exercise_job = None
+    x._alert = Mock()
+    x.snooze_min = 10
+    x.quiet_enabled = False
+    x.quiet_start = 22
+    x.quiet_end = 8
+    x._reminders_paused_until = 0.0
+    x.pomo_work_min, x.pomo_break_min = 25, 5
+    x.pin_on, x.dnd_on, x.lang, x.zoom = True, False, "zh", 1.5
+    x.skin = "clippy"
+    x.hotkey_on = False
+    x.hotkey_map = {}
+    x.sound_on = True
+    x.sound_choice = cp.SOUND_DEFAULT
+    return x
+
+
+class _Resp(io.BytesIO):
+    def __init__(self, data, length, status=200):
+        super().__init__(data)
+        self.headers = {"Content-Length": str(length)}
+        self.status = status
+
+    def getcode(self):
+        return self.status
+
+    def __enter__(self):
+        return self
+
+    def __exit__(self, *a):
+        self.close()
+
+
+class DownloadIntegrityTests(unittest.TestCase):
+    def test_incomplete_download_raises_and_cleans(self):
+        with tempfile.TemporaryDirectory() as td:
+            dest = os.path.join(td, "x.exe")
+            payload = b"abc" * 100
+            resp = _Resp(payload, len(payload) + 10)
+            with patch.object(cp.urllib.request, "urlopen",
+                              lambda req, timeout=0: resp):
+                with self.assertRaises(IOError):
+                    cp._download_to("https://github.com/x", dest)
+            self.assertFalse(os.path.exists(dest))
+            self.assertFalse(os.path.exists(dest + ".part"))
+
+    def test_asset_digest(self):
+        good = "sha256:" + "a" * 64
+        self.assertEqual(cp._expected_digest({"digest": good}), "a" * 64)
+        self.assertEqual(cp._expected_digest(
+            {"digest": "sha256:" + "A" * 64}), "a" * 64)
+        self.assertIsNone(cp._expected_digest({"digest": "md5:abc"}))
+        self.assertIsNone(cp._expected_digest({"digest": "sha256:" + "z" * 64}))
+        self.assertIsNone(cp._expected_digest({}))
+        self.assertIsNone(cp._expected_digest(None))
+
+    def test_allowed_update_url(self):
+        ok = "https://github.com/a/b/releases/download/v1/x.exe"
+        self.assertTrue(cp._is_allowed_update_url(ok))
+        self.assertTrue(cp._is_allowed_update_url(
+            "https://objects.githubusercontent.com/x"))
+        self.assertFalse(cp._is_allowed_update_url("http://github.com/x"))
+        self.assertFalse(cp._is_allowed_update_url(
+            "https://github.com.evil.example/x"))
+        self.assertFalse(cp._is_allowed_update_url("not a url"))
+
+
+class CheckUpdateTests(unittest.TestCase):
+    def test_auto_check_records_date_even_when_newer(self):
+        x = pet()
+        x._ota_say = cp.ClippyPet._ota_say.__get__(x, cp.ClippyPet)
+        x.say = Mock()
+        release = {"tag_name": "v9.9.9", "html_url": "https://x",
+                   "assets": [], "body": "- Fixed a thing"}
+        with patch.object(cp, "_fetch_release_latest", return_value=release):
+            cp.ClippyPet._check_updates(x, manual=False)
+            deadline = time.time() + 5.0
+            while time.time() < deadline and x._ota is None:
+                if x.root.jobs:
+                    x.root.run(next(iter(x.root.jobs)))
+                else:
+                    time.sleep(0.02)
+        self.assertEqual(x._ota["tag"], "v9.9.9")
+        self.assertEqual(x.last_update_check, time.strftime("%Y-%m-%d"))
+        x._save_settings.assert_called()
+        self.assertTrue(x.say.called)          # OTA 发现新版气泡
+        self.assertFalse(x._update_busy)
+
+    def test_busy_download_message(self):
+        x = pet()
+        x._update_busy = True
+        x._ota_downloading = True
+        cp.ClippyPet._check_updates(x, manual=True)
+        self.assertEqual(x._ota_say.call_args[0][0], "ota_busy_download")
+        x._ota_downloading = False
+        x._ota_say.reset_mock()
+        cp.ClippyPet._check_updates(x, manual=True)
+        self.assertEqual(x._ota_say.call_args[0][0], "ota_checking")
+
+
+class HelperHardeningTests(unittest.TestCase):
+    def _text(self, helper):
+        return Path(helper).read_text(encoding="mbcs", errors="replace")
+
+    def test_in_place_helper_backup_log_rollback(self):
+        with tempfile.TemporaryDirectory() as td:
+            target = os.path.join(td, "MyPet.exe")
+            staged = os.path.join(td, "new.exe")
+            with patch.object(cp, "UPDATE_STAGE_DIR", td):
+                helper = cp._write_update_helper(staged, target, old_pid=1)
+            text = self._text(helper)
+        self.assertIn("MyPet.exe.bak", text)
+        self.assertIn("install.log", text)
+        self.assertIn('start "" "%s"' % target, text)
+        self.assertIn("copy /y", text)
+        self.assertIn("goto ok", text)
+
+    def test_versioned_helper_relaunches_old_on_failure(self):
+        with tempfile.TemporaryDirectory() as td:
+            old = os.path.join(td, "ClippyPet-v0.2.7.exe")
+            new = os.path.join(td, "ClippyPet-v0.2.8.exe")
+            staged = os.path.join(td, "new.exe")
+            with patch.object(cp, "UPDATE_STAGE_DIR", td):
+                helper = cp._write_update_helper(
+                    staged, old, old_pid=1, new_target=new)
+            text = self._text(helper)
+        self.assertIn('start "" "%s"' % old, text)
+        self.assertNotIn(".bak", text)
+
+
+class QuietHoursTests(unittest.TestCase):
+    def test_in_quiet_range(self):
+        self.assertTrue(cp._in_quiet_range(23, 22, 8))
+        self.assertTrue(cp._in_quiet_range(7, 22, 8))
+        self.assertFalse(cp._in_quiet_range(8, 22, 8))
+        self.assertFalse(cp._in_quiet_range(12, 22, 8))
+        self.assertTrue(cp._in_quiet_range(12, 12, 14))
+        self.assertTrue(cp._in_quiet_range(13, 12, 14))
+        self.assertFalse(cp._in_quiet_range(14, 12, 14))
+        self.assertFalse(cp._in_quiet_range(5, 8, 8))     # start==end 不生效
+
+    def test_quiet_seconds_left(self):
+        ts = time.mktime((2026, 1, 15, 23, 30, 0, 0, 0, -1))
+        self.assertEqual(cp._quiet_seconds_left(ts, 22, 8), 8 * 3600 + 1800)
+        noon = time.mktime((2026, 1, 15, 12, 0, 0, 0, 0, -1))
+        self.assertEqual(cp._quiet_seconds_left(noon, 10, 14), 7200)
+        self.assertEqual(cp._quiet_seconds_left(noon, 22, 8), 0)
+
+    def test_deferred_ms_handles_pause_and_quiet(self):
+        x = pet()
+        ts = time.mktime((2026, 1, 15, 12, 0, 0, 0, 0, -1))
+        x._reminders_paused_until = ts + 90
+        self.assertGreaterEqual(x._reminder_deferred_ms(ts), 85000)
+        self.assertLessEqual(x._reminder_deferred_ms(ts), 90000)
+        x._reminders_paused_until = 0.0
+        x.quiet_enabled = True
+        x.quiet_start, x.quiet_end = 10, 14
+        self.assertEqual(x._reminder_deferred_ms(ts), 2 * 3600 * 1000)
+        x.quiet_enabled = False
+        self.assertEqual(x._reminder_deferred_ms(ts), 0)
+
+    def test_fire_water_deferred_during_quiet(self):
+        x = pet()
+        hour = time.localtime().tm_hour
+        x.quiet_enabled = True
+        x.quiet_start, x.quiet_end = hour, (hour + 1) % 24
+        cp.ClippyPet._fire_water(x)
+        x._alert.assert_not_called()
+        x.say.assert_not_called()
+        self.assertIsNotNone(x.water_job)
+
+    def test_pause_reminders(self):
+        x = pet()
+        x._reminders_paused_until = time.time() + 120
+        cp.ClippyPet._fire_exercise(x)
+        x._alert.assert_not_called()
+        x.say.assert_not_called()
+        self.assertIsNotNone(x.exercise_job)
+        before = time.time()
+        cp.ClippyPet._pause_reminders(x, 30)
+        self.assertGreaterEqual(x._reminders_paused_until, before + 1799)
+        cp.ClippyPet._pause_reminders(x, 0)
+        self.assertEqual(x._reminders_paused_until, 0.0)
+
+    def test_snooze_uses_configured_minutes(self):
+        x = pet()
+        x.snooze_min = 5
+        cp.ClippyPet._on_action(x, "water_snooze")
+        self.assertTrue(x.water_job)
+        delay, _cb = x.root.jobs[x.water_job]
+        self.assertEqual(delay, 5 * 60 * 1000)
+        self.assertEqual(x.say.call_args[0][0], "snooze_msg")
+
+
+class WindowAndSettingsTests(unittest.TestCase):
+    def test_validate_new_settings(self):
+        good = {"pos_x": 123, "pos_y": -50, "quiet_enabled": True,
+                "quiet_start": 23, "quiet_end": 7, "snooze_min": 5}
+        self.assertEqual(cp._validate_settings(good), good)
+        bad = {"pos_x": 1.5, "pos_y": "1", "quiet_start": 24,
+               "quiet_end": -1, "snooze_min": 0, "quiet_enabled": "yes"}
+        self.assertEqual(cp._validate_settings(bad), {})
+
+    def test_place_window_restores_and_clamps(self):
+        x = pet()
+        x.pos_x, x.pos_y = 200, 300
+        with patch.object(cp, "_virtual_screen", return_value=(0, 0, 1920, 1080)):
+            cp.ClippyPet._place_window(x)
+        self.assertEqual(x.root.geometry_str, "+200+300")
+        x.pos_x, x.pos_y = 5000, 5000
+        with patch.object(cp, "_virtual_screen", return_value=(0, 0, 1920, 1080)):
+            cp.ClippyPet._place_window(x)
+        self.assertEqual((x.pos_x, x.pos_y), (1780, 920))
+        self.assertEqual(x.root.geometry_str, "+1780+920")
+
+    def test_drag_updates_position_and_saves(self):
+        x = pet()
+        x._drag = (10, 20)
+        event = types.SimpleNamespace(x_root=60, y_root=80, x=50, y=60)
+        cp.ClippyPet._drag_move(x, event)
+        self.assertEqual((x.pos_x, x.pos_y), (50, 60))
+        self.assertTrue(x._drag_moved)
+        cp.ClippyPet._drag_end(x, None)
+        x._save_settings.assert_called_once()
+        self.assertFalse(x._drag_moved)
+
+    def test_settings_backup_and_restore(self):
+        with tempfile.TemporaryDirectory() as td:
+            path = os.path.join(td, "settings.json")
+            with patch.object(cp, "SETTINGS_FILE", path):
+                x = pet()
+                x.lang = "en"
+                self.assertTrue(cp.ClippyPet._save_settings.__get__(
+                    x, cp.ClippyPet)())
+                data = json.loads(Path(path).read_text(encoding="utf-8"))
+                self.assertEqual(data["lang"], "en")
+                self.assertEqual(data["quiet_start"], 22)
+                self.assertEqual(data["snooze_min"], 10)
+                x.lang = "zh"
+                self.assertTrue(cp.ClippyPet._save_settings.__get__(
+                    x, cp.ClippyPet)())
+                self.assertEqual(cp._load_settings()["lang"], "zh")
+                Path(path).write_text("{broken", encoding="utf-8")
+                with self.assertLogs(cp.logger, level="ERROR"):
+                    data = cp._load_settings()
+                self.assertEqual(data["lang"], "en")
+
+
+class FakeBubble:
+    def __init__(self, master, text, buttons, on_action, hide_cb,
+                 auto_hide_ms, anchor, title, accent):
+        self.text = text
+        self.buttons = buttons
+        self.hide_cb = hide_cb
+        self.auto_hide_ms = auto_hide_ms
+        self.title = title
+        self.accent = accent
+
+    def hide(self):
+        self.hide_cb()
+
+    def winfo_exists(self):
+        return True
+
+    def geometry(self, _value=None):
+        pass
+
+    def winfo_rootx(self):
+        return 0
+
+    def winfo_rooty(self):
+        return 0
+
+
+class BubblePriorityTests(unittest.TestCase):
+    def test_low_priority_queued_then_shown_after_close(self):
+        with patch.object(cp, "SpeechBubble", FakeBubble):
+            x = pet()
+            x.say = cp.ClippyPet.say.__get__(x, cp.ClippyPet)
+            x._ota_say = cp.ClippyPet._ota_say.__get__(x, cp.ClippyPet)
+            x._ota_say("ota prompt", buttons=[("x", "ota_update")],
+                       auto_hide_ms=None, title="t")
+            self.assertEqual(x.bubble.text, "ota prompt")
+            x.say("ordinary toast", auto_hide_ms=3000)
+            self.assertEqual(x.bubble.text, "ota prompt")
+            self.assertEqual(len(x._bubble_queue), 1)
+            x.bubble.hide()                  # 关闭高优先级气泡
+            self.assertIsNone(x.bubble)
+            self.assertTrue(x.root.jobs)     # _drain_bubbles 已排队
+            x.root.run(next(iter(x.root.jobs)))
+            self.assertEqual(x.bubble.text, "ordinary toast")
+            self.assertEqual(x._bubble_prio, 10)
+            self.assertEqual(x._bubble_queue, [])
+
+    def test_higher_priority_replaces_current(self):
+        with patch.object(cp, "SpeechBubble", FakeBubble):
+            x = pet()
+            x.say = cp.ClippyPet.say.__get__(x, cp.ClippyPet)
+            x.say("toast", priority=10)
+            x.say("important", priority=25)
+            self.assertEqual(x.bubble.text, "important")
+            self.assertEqual(x._bubble_prio, 25)
+            self.assertEqual(x._bubble_queue, [])
+
+    def test_dnd_suppresses_and_keeps_queue(self):
+        with patch.object(cp, "SpeechBubble", FakeBubble):
+            x = pet()
+            x.say = cp.ClippyPet.say.__get__(x, cp.ClippyPet)
+            x.say("one", priority=10)
+            x._dnd_active = True
+            x.say("while dnd", priority=30)
+            self.assertEqual(x.bubble.text, "one")
+            self.assertEqual(x._bubble_queue, [])
+
+
+if __name__ == "__main__":
+    unittest.main(verbosity=2)

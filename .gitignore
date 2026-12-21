@@ -1,5 +1,6 @@
 # 构建产物
 dist/
+dist-dir/
 build/
 *.spec.bak
 
@@ -10,6 +11,7 @@ __pycache__/
 # 运行日志与本地设置
 *.log
 settings.json
+settings.json.bak
 
 # 打包中间文件
 *.toc
@@ -17,3 +19,6 @@ settings.json
 # AI 超分工具与临时产物（按需重新下载）
 tools/
 assets/*/hd/
+
+_s*.txt
+_suite*.txt
