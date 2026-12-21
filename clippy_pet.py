@@ -128,7 +128,7 @@ DEFAULT_SETTINGS_FILE = os.path.join(USER_DATA_DIR, "settings.json")
 LEGACY_SETTINGS_FILE = DEFAULT_SETTINGS_FILE
 
 # ---------------- OTA 更新（GitHub Releases） ----------------
-APP_VERSION = "0.2.10"
+APP_VERSION = "0.2.11"
 clippy_ota.USER_AGENT = "ClippyPet/%s" % APP_VERSION
 GITHUB_REPO = "likanchen/clippy-pet-desktop"
 GITHUB_API_LATEST = "https://api.github.com/repos/%s/releases/latest" % GITHUB_REPO
@@ -555,23 +555,46 @@ def _install_excepthook():
     sys.excepthook = hook
 
 
+def _skin_root():
+    """下载皮肤的存放根目录。
+    单文件（onefile，exe 旁无 _internal）且 exe 目录可写时用 exe 同目录的
+    skins/（便携）；否则退回 USER_DATA_DIR/skins。"""
+    if getattr(sys, "frozen", False):
+        exe_dir = os.path.dirname(os.path.abspath(sys.executable))
+        if (not os.path.isdir(os.path.join(exe_dir, "_internal"))
+                and os.access(exe_dir, os.W_OK)):
+            return os.path.join(exe_dir, "skins")
+    return os.path.join(USER_DATA_DIR, "skins")
+
+
+def _skin_search_roots():
+    """皮肤查找顺序：当前下载根目录 → 旧的 USER_DATA_DIR/skins（兼容迁移）。"""
+    roots = [_skin_root()]
+    legacy = os.path.join(USER_DATA_DIR, "skins")
+    if os.path.normcase(os.path.abspath(legacy)) != os.path.normcase(
+            os.path.abspath(roots[0])):
+        roots.append(legacy)
+    return roots
+
+
 def _resolve_skin_dir(sid, data_dir=None, user_dir=None):
-    """皮肤目录：优先用户下载目录（USER_DATA_DIR/skins/<sid>），其次内置目录。"""
+    """皮肤目录：优先下载目录（单文件版为 exe 同目录 skins），其次内置目录。"""
     data_dir = data_dir or DATA_DIR
-    user_dir = user_dir or os.path.join(USER_DATA_DIR, "skins")
-    user = os.path.join(user_dir, sid)
-    if os.path.isfile(os.path.join(user, "animations.json")):
-        return user
+    roots = [user_dir] if user_dir else _skin_search_roots()
+    for root in roots:
+        user = os.path.join(root, sid)
+        if os.path.isfile(os.path.join(user, "animations.json")):
+            return user
     return os.path.join(data_dir, "assets", sid)
 
 
 def _install_skin_zip(zip_path, sid, expected=None):
-    """校验（可选 sha256）并解压皮肤 zip 到 USER_DATA_DIR/skins/<sid>。
+    """校验（可选 sha256）并解压皮肤 zip 到 <skin_root>/<sid>。
     原子性：先解到 <sid>.tmp 再整体 move；成功返回真实目录。"""
     import shutil
     if expected and _sha256_of(zip_path) != expected:
         raise RuntimeError("sha256 mismatch: %s" % os.path.basename(zip_path))
-    root = os.path.join(USER_DATA_DIR, "skins")
+    root = _skin_root()
     os.makedirs(root, exist_ok=True)
     tmp = os.path.join(root, sid + ".tmp")
     real = os.path.join(root, sid)
@@ -586,6 +609,50 @@ def _install_skin_zip(zip_path, sid, expected=None):
     shutil.rmtree(tmp, ignore_errors=True)
     os.unlink(zip_path)
     return real
+
+
+def _placeholder_skin_thumb(size=(44, 33)):
+    """未下载/加载失败皮肤的占位缩略图：淡蓝圆角底 + 下载箭头。"""
+    w, h = size
+    im = Image.new("RGBA", size, (0, 0, 0, 0))
+    d = ImageDraw.Draw(im)
+    d.rounded_rectangle((1, 1, w - 2, h - 2), radius=6,
+                        fill=(232, 238, 247, 255),
+                        outline=(37, 116, 214, 255), width=2)
+    cx = w // 2
+    d.line((cx, 7, cx, h - 13), fill=(37, 116, 214, 255), width=2)
+    d.line((cx - 5, h - 18, cx, h - 13), fill=(37, 116, 214, 255), width=2)
+    d.line((cx + 5, h - 18, cx, h - 13), fill=(37, 116, 214, 255), width=2)
+    d.line((cx - 8, h - 8, cx + 8, h - 8), fill=(37, 116, 214, 255), width=2)
+    return im
+
+
+def _skin_thumb_image(sid, size=(44, 33)):
+    """皮肤缩略图 PIL 图像；未下载或加载失败返回可见的下载占位图。"""
+    try:
+        sdir = _resolve_skin_dir(sid)
+        with open(os.path.join(sdir, "animations.json"),
+                  encoding="utf-8") as fp:
+            data = json.load(fp)
+        anims = data["animations"]
+        if ANIM_IDLE in anims:
+            idle = ANIM_IDLE
+        else:
+            idle = next((n for n in anims if n.startswith("Idle")),
+                        next(iter(anims)))
+        key = anims[idle]["frames"][0]["f"]
+        with Image.open(os.path.join(sdir, "frames", key + ".png")) as src:
+            im = src.convert("RGBA")
+    except Exception:
+        return _placeholder_skin_thumb(size)
+    iw, ih = im.size
+    scale = min(size[0] / iw, size[1] / ih)
+    nw = max(1, int(iw * scale))
+    nh = max(1, int(ih * scale))
+    im = im.resize((nw, nh), Image.LANCZOS)
+    canvas = Image.new("RGBA", size, (0, 0, 0, 0))
+    canvas.paste(im, ((size[0] - nw) // 2, (size[1] - nh) // 2), im)
+    return canvas
 
 
 # ---------------- OTA 更新：纯逻辑（GitHub Releases） ----------------
@@ -1899,6 +1966,7 @@ class ClippyPet:
         self.update_mirror = self._s.get("update_mirror", "")
         self.update_check_hours = self._s.get("update_check_hours", 24)
         self._pending_skin_dl = ""
+        self._skin_downloading = False
         self._hk_event_mode = False    # 快捷键事件驱动（RegisterHotKey）模式
         self._hk_queue = None
         self._hk_tid = None
@@ -3517,34 +3585,12 @@ class ClippyPet:
         self._save_settings()
 
     def _skin_thumb(self, sid, size=(44, 33)):
-        """生成皮肤缩略图：取该皮肤待机动画第一帧，等比缩放居中。
+        """生成皮肤缩略图（PIL 图像转 PhotoImage）；未下载皮肤显示占位图。
         缓存复用：同一皮肤只生成一次（切换语言/换肤重建菜单时直接复用）。"""
         cached = self._thumb_cache.get(sid)
         if cached is not None:
             return cached
-        try:
-            sdir = _resolve_skin_dir(sid)
-            with open(os.path.join(sdir, "animations.json"),
-                      encoding="utf-8") as fp:
-                data = json.load(fp)
-            anims = data["animations"]
-            if ANIM_IDLE in anims:
-                idle = ANIM_IDLE
-            else:
-                idle = next((n for n in anims if n.startswith("Idle")),
-                            next(iter(anims)))
-            key = anims[idle]["frames"][0]["f"]
-            im = Image.open(os.path.join(sdir, "frames", key + ".png"))
-            im = im.convert("RGBA")
-        except Exception:
-            im = Image.new("RGBA", (1, 1), (0, 0, 0, 0))
-        iw, ih = im.size
-        scale = min(size[0] / iw, size[1] / ih)
-        nw = max(1, int(iw * scale))
-        nh = max(1, int(ih * scale))
-        im = im.resize((nw, nh), Image.LANCZOS)
-        canvas = Image.new("RGBA", size, (0, 0, 0, 0))
-        canvas.paste(im, ((size[0] - nw) // 2, (size[1] - nh) // 2), im)
+        canvas = _skin_thumb_image(sid, size)
         thumb = ImageTk.PhotoImage(canvas)
         self._thumb_cache[sid] = thumb
         return thumb
@@ -3964,7 +4010,9 @@ class ClippyPet:
             return
         self._pending_skin_dl = ""
         self._update_busy = True
+        self._skin_downloading = True
         _diag("SKIN-DL start %s" % sid)
+        state = {"pct": 0, "shown": -10}
 
         def work():
             release = self._ota or _fetch_release_latest()
@@ -3986,14 +4034,16 @@ class ClippyPet:
             last = None
             for u in urls:
                 try:
-                    _download_to(u, dest)
+                    _download_to(
+                        u, dest,
+                        progress_cb=lambda p: state.__setitem__("pct", p))
                     break
                 except Exception as e:
                     last = e
             else:
                 raise last
-            expected = None
-            if sums and sums.get("browser_download_url"):
+            expected = _expected_digest(zipa)
+            if not expected and sums and sums.get("browser_download_url"):
                 try:
                     sp = os.path.join(UPDATE_STAGE_DIR, "SHA256SUMS.txt")
                     _download_to(str(sums["browser_download_url"]), sp)
@@ -4003,7 +4053,18 @@ class ClippyPet:
                     logger.exception("skin sums download failed")
             return _install_skin_zip(dest, sid, expected)
 
+        def poll():
+            if not self._skin_downloading:
+                return
+            if state["pct"] - state["shown"] >= 10:
+                state["shown"] = state["pct"]
+                self._ota_say(
+                    self.tr("skin_downloading", n=sid, pct=state["pct"]),
+                    auto_hide_ms=None)
+            self.root.after(600, poll)
+
         def on_done(real, err):
+            self._skin_downloading = False
             self._update_busy = False
             if err is not None:
                 _diag("SKIN-DL-FAIL %s" % _short_err(err))
@@ -4011,11 +4072,17 @@ class ClippyPet:
                               auto_hide_ms=8000)
                 return
             _diag("SKIN-DL ok %s" % sid)
+            self._thumb_cache.pop(sid, None)   # 占位缩略图 → 真实缩略图
+            # 先以同一优先级(30)显示 100% 并自动隐藏：否则 skin_switched 的普通
+            # toast(priority 10) 会被下载气泡(priority 30) 挡住，界面永远停在 0%。
+            self._ota_say(self.tr("skin_downloading", n=sid, pct=100),
+                          auto_hide_ms=1500)
             self._set_skin(sid)
 
         self._ota_say(self.tr("skin_downloading", n=sid, pct=0),
                       auto_hide_ms=None)
         self._bg_call(work, on_done)
+        self.root.after(600, poll)
 
     def _ota_say(self, text, buttons=None, auto_hide_ms=5000, title=None):
         """OTA 专用气泡：蓝色标题+主题色下划线，区别于普通提醒。"""

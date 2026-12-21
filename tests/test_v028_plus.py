@@ -567,5 +567,122 @@ class ResetPositionTests(unittest.TestCase):
         self.assertTrue(x.say.called)
 
 
+class SkinRootTests(unittest.TestCase):
+    def _make_zip(self, td, sid):
+        import zipfile
+        zp = os.path.join(td, "ClippyPet-skin-%s.zip" % sid)
+        with zipfile.ZipFile(zp, "w") as z:
+            z.writestr(sid + "/animations.json", "{}")
+            z.writestr(sid + "/frames/f_0_0.png", "x")
+        return zp
+
+    def test_onefile_skins_install_next_to_exe(self):
+        with tempfile.TemporaryDirectory() as td:
+            exe = os.path.join(td, "ClippyPet-v0.2.10.exe")
+            open(exe, "wb").close()
+            zp = self._make_zip(td, "rover")
+            with patch.object(cp, "USER_DATA_DIR", os.path.join(td, "ud")), \
+                    patch.object(cp.sys, "frozen", True, create=True), \
+                    patch.object(cp.sys, "executable", exe):
+                self.assertEqual(cp._skin_root(), os.path.join(td, "skins"))
+                real = cp._install_skin_zip(zp, "rover")
+                self.assertEqual(real, os.path.join(td, "skins", "rover"))
+                self.assertTrue(os.path.isfile(
+                    os.path.join(real, "animations.json")))
+
+    def test_onedir_and_source_use_user_data_dir(self):
+        with tempfile.TemporaryDirectory() as td:
+            exe = os.path.join(td, "ClippyPet-v0.2.10.exe")
+            open(exe, "wb").close()
+            os.makedirs(os.path.join(td, "_internal"))
+            ud = os.path.join(td, "ud")
+            with patch.object(cp, "USER_DATA_DIR", ud), \
+                    patch.object(cp.sys, "frozen", True, create=True), \
+                    patch.object(cp.sys, "executable", exe):
+                self.assertEqual(cp._skin_root(),
+                                 os.path.join(ud, "skins"))
+            with patch.object(cp, "USER_DATA_DIR", ud), \
+                    patch.object(cp.sys, "frozen", False, create=True):
+                self.assertEqual(cp._skin_root(),
+                                 os.path.join(ud, "skins"))
+
+    def test_resolve_searches_exe_skins_then_legacy(self):
+        with tempfile.TemporaryDirectory() as td:
+            exe = os.path.join(td, "ClippyPet-v0.2.10.exe")
+            open(exe, "wb").close()
+            ud = os.path.join(td, "ud")
+            new_skin = os.path.join(td, "skins", "genie")
+            os.makedirs(new_skin)
+            open(os.path.join(new_skin, "animations.json"), "w").close()
+            legacy = os.path.join(ud, "skins", "f1")
+            os.makedirs(legacy)
+            open(os.path.join(legacy, "animations.json"), "w").close()
+            with patch.object(cp, "USER_DATA_DIR", ud), \
+                    patch.object(cp.sys, "frozen", True, create=True), \
+                    patch.object(cp.sys, "executable", exe):
+                self.assertEqual(cp._resolve_skin_dir("genie"), new_skin)
+                self.assertEqual(cp._resolve_skin_dir("f1"), legacy)
+
+
+class SkinThumbTests(unittest.TestCase):
+    def test_missing_skin_gets_visible_placeholder(self):
+        with tempfile.TemporaryDirectory() as td:
+            with patch.object(cp, "USER_DATA_DIR", td), \
+                    patch.object(cp, "DATA_DIR", td), \
+                    patch.object(cp.sys, "frozen", False, create=True):
+                im = cp._skin_thumb_image("rover")
+        self.assertEqual(im.size, (44, 33))
+        self.assertIsNotNone(im.getbbox())          # 不再全透明
+        self.assertGreater(im.getpixel((22, 10))[3], 0)
+
+    def test_bundled_skin_thumb_differs_from_placeholder(self):
+        im = cp._skin_thumb_image("clippy")
+        self.assertEqual(im.size, (44, 33))
+        self.assertNotEqual(im.tobytes(),
+                            cp._placeholder_skin_thumb().tobytes())
+
+
+class SkinDownloadCompletionTests(unittest.TestCase):
+    def test_success_shows_100pct_and_switches(self):
+        x = pet()
+        x._ota = None
+        x.ota_dismissed = ""
+        x._ota_say = Mock()
+        x._set_skin = Mock()
+        x.tr = Mock(side_effect=lambda k, **kw: k)
+        x._thumb_cache = {"genie": "stale-placeholder"}
+        release = {"assets": [{
+            "name": "ClippyPet-skin-genie.zip",
+            "browser_download_url": "https://github.com/x/y.zip",
+            "digest": "sha256:" + "a" * 64}]}
+
+        def fake_bg(fn, done):
+            done(fn(), None)
+
+        def fake_dl(url, dest, progress_cb=None, cancel=None):
+            if progress_cb:
+                progress_cb(50)
+            return dest
+
+        with tempfile.TemporaryDirectory() as td, \
+                patch.object(cp, "UPDATE_STAGE_DIR", td), \
+                patch.object(cp, "_fetch_release_latest",
+                             return_value=release), \
+                patch.object(cp, "_download_to", side_effect=fake_dl), \
+                patch.object(cp, "_install_skin_zip",
+                             return_value=os.path.join(td, "genie")), \
+                patch.object(x, "_bg_call", side_effect=fake_bg):
+            x._pending_skin_dl = "genie"
+            cp.ClippyPet._download_skin(x)
+        x._set_skin.assert_called_once_with("genie")
+        self.assertEqual(x._thumb_cache.get("genie"), None)
+        self.assertFalse(x._update_busy)
+        self.assertFalse(x._skin_downloading)
+        last = x._ota_say.call_args_list[-1]
+        self.assertEqual(last.args[0], "skin_downloading")
+        self.assertEqual(last.kwargs.get("auto_hide_ms"), 1500)
+        self.assertEqual(x.tr.call_args_list[-1].kwargs.get("pct"), 100)
+
+
 if __name__ == "__main__":
     unittest.main(verbosity=2)

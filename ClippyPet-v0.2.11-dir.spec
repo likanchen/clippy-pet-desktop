@@ -31,7 +31,7 @@ exe = EXE(
     pyz,
     a.scripts,
     [],
-    name='ClippyPet-v0.2.10',
+    name='ClippyPet-v0.2.11',
     debug=False,
     bootloader_ignore_signals=False,
     strip=False,
@@ -49,5 +49,5 @@ coll = COLLECT(
     exe,
     a.binaries,
     a.datas,
-    name='ClippyPet-v0.2.10',
+    name='ClippyPet-v0.2.11',
 )
