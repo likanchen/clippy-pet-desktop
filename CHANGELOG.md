@@ -2,6 +2,20 @@
 
 Clippy 桌面宠物（likanchen/clippy-pet-desktop）发布记录。
 
+## [v0.2.16] — 2026-12-22（高 DPI 下菜单与宠物大小平衡）
+
+### 修复
+- 高 DPI 屏上右键菜单过大、宠物过小：根因是 v0.2.13 对 Tk 原生菜单字体又乘了 `UI_SCALE`，而 Tk 在点→像素换算时已按系统 DPI 自动缩放，造成双重放大；同时宠物帧是显式像素，完全没随 DPI 缩放。
+- 菜单字体不再手动乘 `UI_SCALE`（保持基准字号，由 Tk 自动缩放）；宠物帧尺寸改为 `zoom × UI_SCALE`，高分屏上视觉大小与 100% 屏一致。
+- `__init__` 改用 `_set_ui_scale_value(_set_ui_scale(root))` 同步主模块与气泡模块的缩放值，确保宠物尺寸计算拿到正确的 DPI 系数。
+
+### 工程
+- 新增 2 个高 DPI 平衡回归测试（菜单字体不重复缩放、宠物随 DPI 缩放）；无头测试 137 个全部通过。
+- 打包 spec 随版本号改名（`ClippyPet-v0.2.16.spec` / `ClippyPet-v0.2.16-dir.spec`）。
+
+### 下载
+Windows 用户下载 `ClippyPet-v0.2.16-windows.zip`（单文件 onefile，OTA 升级目标）或 `ClippyPet-v0.2.16-windows-dir.zip`（目录包，长期使用推荐），无需安装 Python。
+
 ## [v0.2.15] — 2026-12-22（修复点击穿透无法关闭）
 
 ### 修复

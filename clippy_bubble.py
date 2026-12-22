@@ -283,8 +283,9 @@ def _set_ui_scale(root):
 
 
 def _menu_font(size=10, bold=False):
-    """右键菜单字体：按 UI 缩放放大，保证高分屏可读。"""
-    px = max(9, int(round(size * UI_SCALE)))
+    """原生 Tk 菜单字体：Tk 在点→像素换算时已按系统 DPI 自动缩放，
+    这里不能再乘 UI_SCALE，否则高 DPI 下双重放大导致菜单过大。"""
+    px = max(9, size)
     return ("Microsoft YaHei UI", px, "bold") if bold else (
         "Microsoft YaHei UI", px)
 
@@ -1246,7 +1247,6 @@ class SettingsDialog(tk.Toplevel):
             self._hide_cb()
         if cb:
             cb()
-
 
 
 

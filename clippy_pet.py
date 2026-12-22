@@ -146,7 +146,7 @@ DEFAULT_SETTINGS_FILE = os.path.join(USER_DATA_DIR, "settings.json")
 LEGACY_SETTINGS_FILE = DEFAULT_SETTINGS_FILE
 
 # ---------------- OTA 更新（GitHub Releases） ----------------
-APP_VERSION = "0.2.15"
+APP_VERSION = "0.2.16"
 clippy_ota.USER_AGENT = "ClippyPet/%s" % APP_VERSION
 GITHUB_REPO = "likanchen/clippy-pet-desktop"
 GITHUB_API_LATEST = "https://api.github.com/repos/%s/releases/latest" % GITHUB_REPO
@@ -478,6 +478,14 @@ def _set_ui_scale_value(value):
     UI_SCALE = value
     _bubble.UI_SCALE = value
     _FONT_CACHE.clear()
+
+
+def _pet_pixel_size(fw, fh, zoom):
+    """宠物帧的物理像素尺寸：用户缩放档位 × 系统 DPI 缩放。
+    Tk 原生控件字体会自动按 DPI 换算，但 Pillow 帧是显式像素，必须手动乘，
+    否则高 DPI 屏上宠物会显得过小而菜单却过大。"""
+    return (max(1, int(round(fw * zoom * UI_SCALE))),
+            max(1, int(round(fh * zoom * UI_SCALE))))
 
 def _hotkey_mod_flags(mods):
     """mods 列表 -> Win32 MOD_* 组合（含 MOD_NOREPEAT）。"""
@@ -1504,7 +1512,8 @@ class ClippyPet:
         self.root = tk.Tk()
         self.root.title("Clippy Pet")
         self.root.overrideredirect(True)
-        _set_ui_scale(self.root)   # 高 DPI：统一放大气泡与菜单
+        # 高 DPI：计算并同步主模块/气泡模块的 UI_SCALE（宠物帧尺寸也依赖它）
+        _set_ui_scale_value(_set_ui_scale(self.root))
 
         # 加载持久化设置（在窗口属性、资源加载之前应用）
         _configure_logging()
@@ -2399,7 +2408,7 @@ class ClippyPet:
         self.animations = data["animations"]
         fw, fh = data["framesize"]
         self.fw, self.fh = fw, fh
-        self.size = (int(fw * self.zoom), int(fh * self.zoom))
+        self.size = _pet_pixel_size(fw, fh, self.zoom)
         self.frames_dir = os.path.join(sdir, "frames")
         # 待机动画：优先官方 Idle1_1，其次任意 Idle*，最后任意动画
         self._idle_anims = [n for n in self.animations
@@ -3218,7 +3227,7 @@ class ClippyPet:
         cx = self.root.winfo_rootx() + self.root.winfo_width() // 2
         cy = self.root.winfo_rooty() + self.root.winfo_height() // 2
         self.zoom = z
-        self.size = (int(self.fw * z), int(self.fh * z))
+        self.size = _pet_pixel_size(self.fw, self.fh, z)
         self._rebuild_cache()
         w, h = self.size
         self.canvas.config(width=w, height=h)

@@ -1008,12 +1008,14 @@ class HighDpiTests(unittest.TestCase):
             cp._set_ui_scale_value(old)
 
     def test_menu_font_scales(self):
+        """Tk 菜单字体不再手动缩放（Tk 自身按 DPI 换算）。"""
         old = cp.UI_SCALE
         try:
             cp._set_ui_scale_value(1.0)
-            self.assertEqual(cp._menu_font(10)[1], 10)
+            f1 = cp._menu_font(10)
             cp._set_ui_scale_value(1.5)
-            self.assertEqual(cp._menu_font(10)[1], 15)
+            f2 = cp._menu_font(10)
+            self.assertEqual(f1, f2)
         finally:
             cp._set_ui_scale_value(old)
 
@@ -1025,6 +1027,32 @@ class HighDpiTests(unittest.TestCase):
                     return 144.0   # 150% DPI
             self.assertEqual(cp._set_ui_scale(FakeRoot()), 1.5)
             self.assertEqual(cp._bubble.UI_SCALE, 1.5)
+        finally:
+            cp._set_ui_scale_value(old)
+
+    def test_menu_font_not_double_scaled(self):
+        """Tk 菜单字体由 Tk 自身按 DPI 换算，不能再乘 UI_SCALE。"""
+        old = cp.UI_SCALE
+        try:
+            cp._set_ui_scale_value(1.0)
+            f1 = cp._menu_font(10)
+            cp._set_ui_scale_value(2.0)
+            f2 = cp._menu_font(10)
+            self.assertEqual(f1, f2)
+            self.assertEqual(f2[1], 10)
+        finally:
+            cp._set_ui_scale_value(old)
+
+    def test_pet_size_scales_with_dpi(self):
+        """Pillow 帧是显式像素，必须随 DPI 放大，否则宠物在高分屏过小。"""
+        old = cp.UI_SCALE
+        try:
+            cp._set_ui_scale_value(1.0)
+            p1 = cp._pet_pixel_size(124, 93, 1.5)
+            cp._set_ui_scale_value(2.0)
+            p2 = cp._pet_pixel_size(124, 93, 1.5)
+            self.assertLessEqual(abs(p2[0] - p1[0] * 2), 1)
+            self.assertLessEqual(abs(p2[1] - p1[1] * 2), 1)
         finally:
             cp._set_ui_scale_value(old)
 
