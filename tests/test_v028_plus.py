@@ -929,5 +929,64 @@ class GreenFringeTests(unittest.TestCase):
         self.assertEqual(bad, [], "rover source frames still have green pixels")
 
 
+class HighDpiTests(unittest.TestCase):
+    def test_font_scales_with_ui_scale(self):
+        old = cp.UI_SCALE
+        try:
+            cp.UI_SCALE = 1.0
+            cp._FONT_CACHE.clear()
+            s1 = cp._load_font(11).size
+            cp.UI_SCALE = 2.0
+            cp._FONT_CACHE.clear()
+            s2 = cp._load_font(11).size
+            self.assertEqual(s1, 11)
+            self.assertEqual(s2, 22)
+        finally:
+            cp.UI_SCALE = old
+            cp._FONT_CACHE.clear()
+
+    def test_render_png_scales_canvas(self):
+        import base64, io
+        from PIL import Image
+        old = cp.UI_SCALE
+        try:
+            cp.UI_SCALE = 1.0
+            cp._FONT_CACHE.clear()
+            data1 = cp.render_speech_png(300, 160, 260, 120, "T", ["x"],
+                                         [], "bottom", 150)
+            s1 = Image.open(io.BytesIO(base64.b64decode(data1))).size
+            cp.UI_SCALE = 2.0
+            cp._FONT_CACHE.clear()
+            data2 = cp.render_speech_png(300, 160, 260, 120, "T", ["x"],
+                                         [], "bottom", 150)
+            s2 = Image.open(io.BytesIO(base64.b64decode(data2))).size
+            self.assertEqual(s1, (300, 160))
+            self.assertEqual(s2, (600, 320))
+        finally:
+            cp.UI_SCALE = old
+            cp._FONT_CACHE.clear()
+
+    def test_menu_font_scales(self):
+        old = cp.UI_SCALE
+        try:
+            cp.UI_SCALE = 1.0
+            self.assertEqual(cp._menu_font(10)[1], 10)
+            cp.UI_SCALE = 1.5
+            self.assertEqual(cp._menu_font(10)[1], 15)
+        finally:
+            cp.UI_SCALE = old
+
+    def test_ui_scale_set_from_root_dpi(self):
+        old = cp.UI_SCALE
+        try:
+            class FakeRoot:
+                def winfo_fpixels(self, what):
+                    return 144.0   # 150% DPI
+            self.assertEqual(cp._set_ui_scale(FakeRoot()), 1.5)
+            self.assertEqual(cp.UI_SCALE, 1.5)
+        finally:
+            cp.UI_SCALE = old
+
+
 if __name__ == "__main__":
     unittest.main(verbosity=2)

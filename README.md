@@ -65,7 +65,7 @@
 ## 🚀 运行
 
 ### 方式一：直接运行 exe（推荐）
-打包产物为 `dist/ClippyPet-v0.2.12.exe`（onefile 单文件），双击即可，**无需安装 Python**；单文件可直接运行。
+打包产物为 `dist/ClippyPet-v0.2.13.exe`（onefile 单文件），双击即可，**无需安装 Python**；单文件可直接运行。
 
 ### 方式二：源码运行
 ```bash
@@ -85,9 +85,9 @@ python clippy_pet.py
 ## 🛠 打包成 exe
 
 ```bash
-python -m PyInstaller --noconfirm --clean ClippyPet-v0.2.12.spec
+python -m PyInstaller --noconfirm --clean ClippyPet-v0.2.13.spec
 ```
-- 产物：`dist/ClippyPet-v0.2.12.exe`（onefile，内嵌全部皮肤素材）
+- 产物：`dist/ClippyPet-v0.2.13.exe`（onefile，内嵌全部皮肤素材）
 - 生成图标：`python make_icon.py`（从 Clippy 第一帧生成 `clippy.ico`）
 - 配置和轮转错误日志保存到 `%LOCALAPPDATA%\ClippyPet\`；首次启动会读取并迁移 exe / 源码目录中的旧 `settings.json`，旧文件保留。
 
@@ -100,7 +100,7 @@ clippy-pet/
 │   ├── <皮肤>/        # 10 款皮肤：frames/*.png 精灵帧 + animations.json
 │   └── dl/skins/<皮肤>/     # 原始官方素材（agent.js + map.png）
 ├── extract_skins.py         # 皮肤素材提取脚本（从原始素材重建 assets/<皮肤>/）
-├── ClippyPet-v0.2.12.spec   # PyInstaller 打包配置
+├── ClippyPet-v0.2.13.spec   # PyInstaller 打包配置
 ├── make_icon.py             # exe 图标生成脚本
 ├── launch.py                # 后台启动器（计划任务方式，避免被终端清理）
 ├── run_clippy-pet.bat        # 无控制台启动脚本（经计划任务）
@@ -138,7 +138,7 @@ python -m unittest discover -s tests -v
 
 ## 双包与更新说明
 
-- **双包**：`ClippyPet-v0.2.12-windows.zip` 为单文件 onefile 包（双击即用、OTA 升级目标）；`ClippyPet-v0.2.12-windows-dir.zip` 为目录包（onedir，启动免解包、更快）。
+- **双包**：`ClippyPet-v0.2.13-windows.zip` 为单文件 onefile 包（双击即用、OTA 升级目标）；`ClippyPet-v0.2.13-windows-dir.zip` 为目录包（onedir，启动免解包、更快）。
 - **更新镜像**：GitHub 不通时，在 `settings.json` 写镜像前缀，如 `"update_mirror": "https://ghproxy.net"`，下载自动切镜像重试。
 - **社区翻译**：exe 同目录（或用户数据目录）放 `tr_zh.json` / `tr_en.json` 可覆盖内置字符串。
 - **签名提示**：包未签名；首次运行 SmartScreen/Defender 可能提示，选"仍要运行"或加白即可，与程序完整性无关。

@@ -128,7 +128,7 @@ DEFAULT_SETTINGS_FILE = os.path.join(USER_DATA_DIR, "settings.json")
 LEGACY_SETTINGS_FILE = DEFAULT_SETTINGS_FILE
 
 # ---------------- OTA 更新（GitHub Releases） ----------------
-APP_VERSION = "0.2.12"
+APP_VERSION = "0.2.13"
 clippy_ota.USER_AGENT = "ClippyPet/%s" % APP_VERSION
 GITHUB_REPO = "likanchen/clippy-pet-desktop"
 GITHUB_API_LATEST = "https://api.github.com/repos/%s/releases/latest" % GITHUB_REPO
@@ -1426,11 +1426,13 @@ class SpeechBubble(tk.Toplevel):
             master=self,
             data=render_speech_png(w2, h2, body_w, body_h, title, lines,
                                    buttons, edge, tp, accent=accent))
-        cv = tk.Canvas(self, width=w2, height=h2, bg=self.BG,
+        cv = tk.Canvas(self, width=int(round(w2 * UI_SCALE)),
+                       height=int(round(h2 * UI_SCALE)), bg=self.BG,
                        highlightthickness=0, bd=0)
         cv.pack()
         self._cv = cv
-        self._img = cv.create_image(w2 // 2, h2 // 2, image=self._photo)
+        self._img = cv.create_image(int(round(w2 * UI_SCALE)) // 2,
+                        int(round(h2 * UI_SCALE)) // 2, image=self._photo)
 
         # ---- 点击热区 ----
         self._buttons = []
@@ -1438,9 +1440,14 @@ class SpeechBubble(tk.Toplevel):
             x0 = body_w // 2 - btns_total // 2 + ox
             by0 = body_h - 34 + oy
             for _label, key in buttons:
-                self._buttons.append(((x0, by0, x0 + 92, by0 + 24), key))
+                self._buttons.append(((int(x0 * UI_SCALE), int(by0 * UI_SCALE),
+                                   int((x0 + 92) * UI_SCALE),
+                                   int((by0 + 24) * UI_SCALE)), key))
                 x0 += 102
-        self._close_rect = (body_w - 36 + ox, 8 + oy, body_w - 8 + ox, 30 + oy)
+        self._close_rect = (int((body_w - 36 + ox) * UI_SCALE),
+                              int((8 + oy) * UI_SCALE),
+                              int((body_w - 8 + ox) * UI_SCALE),
+                              int((30 + oy) * UI_SCALE))
         cv.bind("<Button-1>", self._on_click)
         cv.bind("<Motion>", self._on_motion)
 
@@ -1530,7 +1537,60 @@ def _set_autostart(on):
                 pass
 
 
-def _punch_transparent(img, body_box, tri, radius=16):
+class _ScaledDraw:
+    """ImageDraw 代理：把所有绘图坐标/线宽按 UI_SCALE 放大，
+    字体本身已由 _load_font 放大，这里只处理坐标。渲染函数仍用原始
+    逻辑坐标书写，无需逐处修改。"""
+    def __init__(self, img, scale=None):
+        self._d = ImageDraw.Draw(img)
+        self.s = UI_SCALE if scale is None else scale
+
+    def _box(self, xy):
+        return [int(round(v * self.s)) for v in xy]
+
+    def _pts(self, xy):
+        return [(int(round(x * self.s)), int(round(y * self.s)))
+                for x, y in xy]
+
+    def text(self, xy, *a, **kw):
+        return self._d.text((int(round(xy[0] * self.s)),
+                             int(round(xy[1] * self.s))), *a, **kw)
+
+    def textbbox(self, xy, *a, **kw):
+        return self._d.textbbox((int(round(xy[0] * self.s)),
+                                 int(round(xy[1] * self.s))), *a, **kw)
+
+    def textlength(self, text, font=None):
+        return self._d.textlength(text, font=font)
+
+    def rounded_rectangle(self, xy, radius=0, width=1, **kw):
+        return self._d.rounded_rectangle(
+            self._box(xy), radius=max(1, int(round(radius * self.s))),
+            width=max(1, int(round(width * self.s))), **kw)
+
+    def rectangle(self, xy, width=1, **kw):
+        return self._d.rectangle(
+            self._box(xy), width=max(1, int(round(width * self.s))), **kw)
+
+    def line(self, xy, width=1, **kw):
+        pts = xy if (xy and isinstance(xy[0], (list, tuple))) else [xy]
+        return self._d.line(self._pts(pts),
+                            width=max(1, int(round(width * self.s))), **kw)
+
+    def polygon(self, xy, **kw):
+        return self._d.polygon(self._pts(xy), **kw)
+
+    def ellipse(self, xy, width=1, **kw):
+        return self._d.ellipse(
+            self._box(xy), width=max(1, int(round(width * self.s))), **kw)
+
+
+def _tl():
+    """按 UI 缩放的尾巴长度。"""
+    return max(1, int(round(TAIL_LEN * UI_SCALE)))
+
+
+def _punch_transparent(img, body_box, tri, radius=16, scale=1.0):
     """把气泡形状（圆角矩形 + 三角尾巴）之外的所有像素强制填充为
     纯 MAGENTA 色键（抗锯齿边缘二值化）——窗口用
     `-transparentcolor magenta` 时形状外区域系统级透明。
@@ -1538,8 +1598,9 @@ def _punch_transparent(img, body_box, tri, radius=16):
     不再依赖 SetWindowRgn 裁剪，彻底消除"气泡与边框偏移"。"""
     mask = Image.new("L", img.size, 0)
     md = ImageDraw.Draw(mask)
-    md.rounded_rectangle(body_box, radius=radius, fill=255)
-    md.polygon(tri, fill=255)
+    md.rounded_rectangle([int(v * scale) for v in body_box],
+                         radius=max(1, int(round(radius * scale))), fill=255)
+    md.polygon([(int(x * scale), int(y * scale)) for x, y in tri], fill=255)
     mask = mask.point(lambda v: 255 if v > 127 else 0)  # 二值化防混色
     bg = Image.new("RGB", img.size, MAGENTA)
     img.paste(bg, (0, 0), ImageOps.invert(mask))
@@ -1564,10 +1625,33 @@ def _wrap_text(text, font, max_px):
 
 
 _FONT_CACHE = {}     # 字体缓存：同字号只加载一次（弹气泡复用）
+# 高 DPI 感知：气泡字体/坐标统一按系统 DPI 缩放（96 DPI = 1x）
+UI_SCALE = 1.0
 
+
+def _set_ui_scale(root):
+    """根据主窗口实际 DPI 计算 UI 缩放系数（96 DPI 为 1x，上限 2.5）。"""
+    global UI_SCALE
+    try:
+        dpi = root.winfo_fpixels("1i")
+        UI_SCALE = max(1.0, min(2.5, float(dpi) / 96.0))
+    except Exception:
+        UI_SCALE = 1.0
+    return UI_SCALE
+
+
+
+
+
+def _menu_font(size=10, bold=False):
+    """右键菜单字体：按 UI 缩放放大，保证高分屏可读。"""
+    px = max(9, int(round(size * UI_SCALE)))
+    return ("Microsoft YaHei UI", px, "bold") if bold else (
+        "Microsoft YaHei UI", px)
 
 def _load_font(size):
     """加载系统中文/英文字体，失败回退默认字体。结果按字号缓存。"""
+    size = max(8, int(round(size * UI_SCALE)))
     if size in _FONT_CACHE:
         return _FONT_CACHE[size]
     for path in ("C:/Windows/Fonts/msyh.ttc", "C:/Windows/Fonts/msyhbd.ttc",
@@ -1604,8 +1688,9 @@ def render_bubble_png(w, h, title, work_label, break_label,
     单图层不透明 PNG——无 alpha 混色、无图层错位、无控件溢出。"""
     CREAM = (247, 247, 200)   # 原版 Clippy 气泡经典淡黄底
     BLACK = (16, 16, 16)
-    img = Image.new("RGB", (w, h), MAGENTA)
-    d = ImageDraw.Draw(img)
+    img = Image.new("RGB", (int(round(w * UI_SCALE)),
+                            int(round(h * UI_SCALE))), MAGENTA)
+    d = _ScaledDraw(img)
     f_title = _load_font(13)
     f_body = _load_font(11)
     f_btn = _load_font(11)
@@ -1651,7 +1736,7 @@ def render_bubble_png(w, h, title, work_label, break_label,
 
     # 形状外强制填充色键（与绘制用同一圆角矩形/三角形几何）
     _punch_transparent(img, [BODY_X0 + ox, BODY_Y0 + oy,
-                             BODY_X1 + ox, BODY_Y1 + oy], tri)
+                             BODY_X1 + ox, BODY_Y1 + oy], tri, scale=UI_SCALE)
 
     buf = io.BytesIO()
     img.save(buf, format="PNG")
@@ -1665,8 +1750,9 @@ def render_speech_png(w, h, body_w, body_h, title, lines, buttons,
     单图层不透明 PNG。w/h 为窗口尺寸（含尾巴）。"""
     CREAM = (247, 247, 200)   # 原版 Clippy 气泡经典淡黄底
     BLACK = (16, 16, 16)
-    img = Image.new("RGB", (w, h), MAGENTA)
-    d = ImageDraw.Draw(img)
+    img = Image.new("RGB", (int(round(w * UI_SCALE)),
+                            int(round(h * UI_SCALE))), MAGENTA)
+    d = _ScaledDraw(img)
     f_title = _load_font(11)
     f_text = _load_font(11)
     f_btn = _load_font(11)
@@ -1724,7 +1810,7 @@ def render_speech_png(w, h, body_w, body_h, title, lines, buttons,
 
     # 形状外强制填充色键（与绘制用同一圆角矩形/三角形几何）
     _punch_transparent(img, [4 + ox, 4 + oy, body_w - 4 + ox,
-                             body_h - 4 + oy], tri)
+                             body_h - 4 + oy], tri, scale=UI_SCALE)
 
     buf = io.BytesIO()
     img.save(buf, format="PNG")
@@ -1836,8 +1922,9 @@ def render_menu_png(w, h, body_w, body_h, title, sections, close_label,
     """渲染设置气泡菜单（竖直列表）：与 SpeechBubble 同一套淡黄气泡+尾巴风格。"""
     CREAM = (247, 247, 200)
     BLACK = (16, 16, 16)
-    img = Image.new("RGB", (w, h), MAGENTA)
-    d = ImageDraw.Draw(img)
+    img = Image.new("RGB", (int(round(w * UI_SCALE)),
+                            int(round(h * UI_SCALE))), MAGENTA)
+    d = _ScaledDraw(img)
     f_title = _load_font(12)
     f_head = _load_font(10)
     f_item = _load_font(11)
@@ -1890,7 +1977,7 @@ def render_menu_png(w, h, body_w, body_h, title, sections, close_label,
             y1 = y + oy
             _draw_button(d, body_w // 2 - 40 + ox, y1,
                          body_w // 2 + 40 + ox, y1 + 24, close_label, f_btn)
-    _punch_transparent(img, [4 + ox, 4 + oy, body_w - 4 + ox, body_h - 4 + oy], tri)
+    _punch_transparent(img, [4 + ox, 4 + oy, body_w - 4 + ox, body_h - 4 + oy], tri, scale=UI_SCALE)
     buf = io.BytesIO()
     img.save(buf, format="PNG")
     return base64.b64encode(buf.getvalue()).decode("ascii")
@@ -1936,20 +2023,28 @@ class BubbleMenu(tk.Toplevel):
             master=self,
             data=render_menu_png(w2, h2, body_w, body_h, title, sections,
                                  close_label, edge, tp, accent=accent))
-        cv = tk.Canvas(self, width=w2, height=h2, bg=self.BG,
+        cv = tk.Canvas(self, width=int(round(w2 * UI_SCALE)),
+                       height=int(round(h2 * UI_SCALE)), bg=self.BG,
                        highlightthickness=0, bd=0)
         cv.pack()
         self._cv = cv
-        self._img = cv.create_image(w2 // 2, h2 // 2, image=self._photo)
+        self._img = cv.create_image(int(round(w2 * UI_SCALE)) // 2,
+                        int(round(h2 * UI_SCALE)) // 2, image=self._photo)
         self._hits = []
         for kind, _text, key, y in rows:
             if kind == "item":
-                self._hits.append(((14 + ox, y + oy, body_w - 14 + ox,
-                                    y + oy + 24), key))
+                self._hits.append(((int((14 + ox) * UI_SCALE), int((y + oy) * UI_SCALE),
+                                    int((body_w - 14 + ox) * UI_SCALE),
+                                    int((y + oy + 24) * UI_SCALE)), key))
             elif kind == "close":
-                self._hits.append(((body_w // 2 - 40 + ox, y + oy,
-                                    body_w // 2 + 40 + ox, y + oy + 24), None))
-        self._close_rect = (body_w - 36 + ox, 8 + oy, body_w - 8 + ox, 30 + oy)
+                self._hits.append(((int((body_w // 2 - 40 + ox) * UI_SCALE),
+                                    int((y + oy) * UI_SCALE),
+                                    int((body_w // 2 + 40 + ox) * UI_SCALE),
+                                    int((y + oy + 24) * UI_SCALE)), None))
+        self._close_rect = (int((body_w - 36 + ox) * UI_SCALE),
+                              int((8 + oy) * UI_SCALE),
+                              int((body_w - 8 + ox) * UI_SCALE),
+                              int((30 + oy) * UI_SCALE))
         cv.bind("<Button-1>", self._on_click)
         cv.bind("<Motion>", self._on_motion)
         self.geometry(f"+{bx}+{by}")
@@ -1988,8 +2083,9 @@ def render_input_png(w, h, body_w, body_h, title, label, ok_text, cancel_text,
     """渲染气泡式单行文本输入对话框（镜像前缀等）。"""
     CREAM = (247, 247, 200)
     BLACK = (16, 16, 16)
-    img = Image.new("RGB", (w, h), MAGENTA)
-    d = ImageDraw.Draw(img)
+    img = Image.new("RGB", (int(round(w * UI_SCALE)),
+                            int(round(h * UI_SCALE))), MAGENTA)
+    d = _ScaledDraw(img)
     f_title = _load_font(12)
     f_body = _load_font(11)
     f_btn = _load_font(11)
@@ -2029,7 +2125,7 @@ def render_input_png(w, h, body_w, body_h, title, label, ok_text, cancel_text,
     by0 = body_h - 36 + oy
     _draw_button(d, x0, by0, x0 + 68, by0 + 24, ok_text, f_btn)
     _draw_button(d, x0 + 84, by0, x0 + 152, by0 + 24, cancel_text, f_btn)
-    _punch_transparent(img, [4 + ox, 4 + oy, body_w - 4 + ox, body_h - 4 + oy], tri)
+    _punch_transparent(img, [4 + ox, 4 + oy, body_w - 4 + ox, body_h - 4 + oy], tri, scale=UI_SCALE)
     buf = io.BytesIO()
     img.save(buf, format="PNG")
     return base64.b64encode(buf.getvalue()).decode("ascii")
@@ -2064,23 +2160,33 @@ class BubbleInput(tk.Toplevel):
             master=self,
             data=render_input_png(W, H, body_w, body_h, title, label,
                                   ok_text, cancel_text, edge, tp, accent=accent))
-        cv = tk.Canvas(self, width=W, height=H, bg=self.BG,
+        cv = tk.Canvas(self, width=int(round(W * UI_SCALE)),
+                       height=int(round(H * UI_SCALE)), bg=self.BG,
                        highlightthickness=0, bd=0)
         cv.pack()
         self._cv = cv
-        cv.create_image(W // 2, H // 2, image=self._photo)
+        cv.create_image(int(round(W * UI_SCALE)) // 2,
+                        int(round(H * UI_SCALE)) // 2, image=self._photo)
         self.var = tk.StringVar(value=value or "")
         ent = tk.Entry(self, textvariable=self.var, bd=0, relief="flat",
                        bg="#FFFFFF", highlightthickness=0, fg="#111111",
                        font=("Microsoft YaHei UI", 10))
-        cv.create_window(22 + ox, 66 + oy, anchor="nw", width=body_w - 44,
+        cv.create_window(int((22 + ox) * UI_SCALE),
+                         int((66 + oy) * UI_SCALE), anchor="nw",
+                         width=int((body_w - 44) * UI_SCALE),
                          height=24, window=ent)
         self._ent = ent
         x0 = body_w // 2 - 76 + ox
         by0 = body_h - 36 + oy
-        self._hit_ok = (x0, by0, x0 + 68, by0 + 24)
-        self._hit_cancel = (x0 + 84, by0, x0 + 152, by0 + 24)
-        self._hit_close = (body_w - 36 + ox, 8 + oy, body_w - 8 + ox, 30 + oy)
+        self._hit_ok = (int(x0 * UI_SCALE), int(by0 * UI_SCALE),
+                        int((x0 + 68) * UI_SCALE), int((by0 + 24) * UI_SCALE))
+        self._hit_cancel = (int((x0 + 84) * UI_SCALE), int(by0 * UI_SCALE),
+                            int((x0 + 152) * UI_SCALE),
+                            int((by0 + 24) * UI_SCALE))
+        self._hit_close = (int((body_w - 36 + ox) * UI_SCALE),
+                           int((8 + oy) * UI_SCALE),
+                           int((body_w - 8 + ox) * UI_SCALE),
+                           int((30 + oy) * UI_SCALE))
         cv.bind("<Button-1>", self._on_click)
         cv.bind("<Motion>", self._on_motion)
         self.geometry(f"+{bx}+{by}")
@@ -2153,8 +2259,9 @@ def render_hotkeys_png(w, h, body_w, body_h, title, actions, labels,
     """渲染快捷键设置气泡：与消息/设置气泡同一套淡黄风格 + 尾巴。"""
     CREAM = (247, 247, 200)
     BLACK = (16, 16, 16)
-    img = Image.new("RGB", (w, h), MAGENTA)
-    d = ImageDraw.Draw(img)
+    img = Image.new("RGB", (int(round(w * UI_SCALE)),
+                            int(round(h * UI_SCALE))), MAGENTA)
+    d = _ScaledDraw(img)
     f_title = _load_font(12)
     f_body = _load_font(11)
     f_btn = _load_font(10)
@@ -2200,7 +2307,7 @@ def render_hotkeys_png(w, h, body_w, body_h, title, actions, labels,
                  reset[2] + ox, reset[3] + oy, reset_text, f_btn)
     _draw_button(d, close[0] + ox, close[1] + oy,
                  close[2] + ox, close[3] + oy, close_text, f_btn)
-    _punch_transparent(img, [4 + ox, 4 + oy, body_w - 4 + ox, body_h - 4 + oy], tri)
+    _punch_transparent(img, [4 + ox, 4 + oy, body_w - 4 + ox, body_h - 4 + oy], tri, scale=UI_SCALE)
     buf = io.BytesIO()
     img.save(buf, format="PNG")
     return base64.b64encode(buf.getvalue()).decode("ascii")
@@ -2243,28 +2350,38 @@ class BubbleHotkeys(tk.Toplevel):
         self._photo = tk.PhotoImage(
             master=self,
             data=self._render(""))
-        cv = tk.Canvas(self, width=W, height=H, bg=self.BG,
+        cv = tk.Canvas(self, width=int(round(W * UI_SCALE)),
+                       height=int(round(H * UI_SCALE)), bg=self.BG,
                        highlightthickness=0, bd=0)
         cv.pack()
         self._cv = cv
-        self._img = cv.create_image(W // 2, H // 2, image=self._photo)
+        self._img = cv.create_image(int(round(W * UI_SCALE)) // 2,
+                        int(round(H * UI_SCALE)) // 2, image=self._photo)
         # 动态文字：快捷键组合 + 状态，用 Tk Label 叠在渲染气泡上
         self._combo_labels = {}
         for action, y in rows:
             lbl = tk.Label(self, text="", bg="#F7F7C8", fg="#111111",
                            bd=0, width=18, anchor="w",
                            font=("Consolas", 10))
-            cv.create_window(150 + ox, y + oy, anchor="nw", window=lbl)
+            cv.create_window(int((150 + ox) * UI_SCALE),
+                             int((y + oy) * UI_SCALE), anchor="nw", window=lbl)
             self._combo_labels[action] = lbl
         self._status = tk.StringVar(value="")
         st = tk.Label(self, textvariable=self._status, bg="#F7F7C8",
                       fg="#B00020", bd=0, anchor="w", width=44)
-        cv.create_window(18 + ox, HOTKEY_STATUS_Y + oy, anchor="nw", window=st)
+        cv.create_window(int((18 + ox) * UI_SCALE),
+                         int((HOTKEY_STATUS_Y + oy) * UI_SCALE),
+                         anchor="nw", window=st)
         shift = lambda r: (r[0] + ox, r[1] + oy, r[2] + ox, r[3] + oy)
-        self._hits = [(shift(r), "edit:" + a)
+        self._hits = [(tuple(int(v * UI_SCALE) for v in shift(r)),
+                       "edit:" + a)
                       for (a, _y), r in zip(rows, edits)]
-        self._hits += [(shift(reset), "reset"), (shift(close), "close")]
-        self._close_rect = (body_w - 36 + ox, 8 + oy, body_w - 8 + ox, 30 + oy)
+        self._hits += [(tuple(int(v * UI_SCALE) for v in shift(reset)), "reset"),
+                       (tuple(int(v * UI_SCALE) for v in shift(close)), "close")]
+        self._close_rect = (int((body_w - 36 + ox) * UI_SCALE),
+                              int((8 + oy) * UI_SCALE),
+                              int((body_w - 8 + ox) * UI_SCALE),
+                              int((30 + oy) * UI_SCALE))
         cv.bind("<Button-1>", self._on_click)
         cv.bind("<Motion>", self._on_motion)
         self.geometry(f"+{bx}+{by}")
@@ -2399,11 +2516,13 @@ class SettingsDialog(tk.Toplevel):
                                    ok_text, cancel_text, edge, tail_pos,
                                    single=single),
         )
-        cv = tk.Canvas(self, width=W, height=H, bg=self.BG,
+        cv = tk.Canvas(self, width=int(round(W * UI_SCALE)),
+                       height=int(round(H * UI_SCALE)), bg=self.BG,
                        highlightthickness=0, bd=0)
         cv.pack()
         self._cv = cv
-        self._img = cv.create_image(W // 2, H // 2, image=self._photo)
+        self._img = cv.create_image(int(round(W * UI_SCALE)) // 2,
+                        int(round(H * UI_SCALE)) // 2, image=self._photo)
 
         ox, oy = self._ox, self._oy
         # 输入框：无边框 Entry 叠放在渲染好的白底输入框上（Entry 保持白底）
@@ -2417,11 +2536,16 @@ class SettingsDialog(tk.Toplevel):
                          highlightthickness=0,
                          font=("Microsoft YaHei UI", 10))
             self._widgets.append(e)
-            cv.create_window(205 + ox, y, window=e)
+            cv.create_window(int((205 + ox) * UI_SCALE),
+                             int(y * UI_SCALE), window=e)
 
         # 按钮热区（与渲染坐标一致）
-        self._btn_ok = (72 + ox, 112 + oy, 138 + ox, 140 + oy)
-        self._btn_cancel = (162 + ox, 112 + oy, 228 + ox, 140 + oy)
+        self._btn_ok = (int((72 + ox) * UI_SCALE), int((112 + oy) * UI_SCALE),
+                        int((138 + ox) * UI_SCALE), int((140 + oy) * UI_SCALE))
+        self._btn_cancel = (int((162 + ox) * UI_SCALE),
+                            int((112 + oy) * UI_SCALE),
+                            int((228 + ox) * UI_SCALE),
+                            int((140 + oy) * UI_SCALE))
         cv.bind("<Button-1>", self._on_click)
         cv.bind("<Motion>", self._on_motion)
 
@@ -2490,6 +2614,7 @@ class ClippyPet:
         self.root = tk.Tk()
         self.root.title("Clippy Pet")
         self.root.overrideredirect(True)
+        _set_ui_scale(self.root)   # 高 DPI：统一放大气泡与菜单
 
         # 加载持久化设置（在窗口属性、资源加载之前应用）
         _configure_logging()
@@ -4014,10 +4139,10 @@ class ClippyPet:
                 if self.act.get(sem)]
 
     def _build_menu(self):
-        m = tk.Menu(self.root, tearoff=0)
+        m = tk.Menu(self.root, tearoff=0, font=_menu_font(10))
 
         # ---- 提醒（喝水/锻炼/安静时段/暂停） ----
-        rm = tk.Menu(m, tearoff=0)
+        rm = tk.Menu(m, tearoff=0, font=_menu_font(10))
         self.water_var = tk.BooleanVar(value=self.water_enabled)
         self.ex_var = tk.BooleanVar(value=self.exercise_enabled)
         rm.add_checkbutton(label=self.tr("menu_water"), variable=self.water_var,
@@ -4042,7 +4167,7 @@ class ClippyPet:
                            command=self._toggle_quiet2)
         rm.add_command(label=self.tr("menu_quiet2"),
                        command=self._quiet2_settings)
-        pmenu = tk.Menu(rm, tearoff=0)
+        pmenu = tk.Menu(rm, tearoff=0, font=_menu_font(10))
         for mins, key in ((30, "pause_30"), (60, "pause_60"),
                           (120, "pause_120")):
             pmenu.add_command(label=self.tr(key),
@@ -4054,7 +4179,7 @@ class ClippyPet:
         m.add_cascade(label=self.tr("menu_reminders"), menu=rm)
 
         # ---- 番茄钟 ----
-        tom = tk.Menu(m, tearoff=0)
+        tom = tk.Menu(m, tearoff=0, font=_menu_font(10))
         tom.add_command(label=self.tr("menu_pomo_start"),
                         command=self.start_pomodoro)
         tom.add_command(label=self.tr("menu_pomo_stop"),
@@ -4064,13 +4189,13 @@ class ClippyPet:
         m.add_cascade(label=self.tr("menu_pomodoro"), menu=tom)
 
         # ---- 外观：表演动作 / 大小 / 换肤 ----
-        am = tk.Menu(m, tearoff=0)
-        emo = tk.Menu(am, tearoff=0)
+        am = tk.Menu(m, tearoff=0, font=_menu_font(10))
+        emo = tk.Menu(am, tearoff=0, font=_menu_font(10))
         for tkey, sem in self._perform_items_for_skin():
             emo.add_command(label=self.tr(tkey),
                             command=lambda s=sem: self._do_act(s))
         am.add_cascade(label=self.tr("menu_perform"), menu=emo)
-        zm = tk.Menu(am, tearoff=0)
+        zm = tk.Menu(am, tearoff=0, font=_menu_font(10))
         self.zoom_var = tk.DoubleVar(value=self.zoom)
         for z in ZOOM_STEPS:
             zm.add_radiobutton(
@@ -4078,7 +4203,7 @@ class ClippyPet:
                 value=z, variable=self.zoom_var,
                 command=lambda zz=z: self._set_zoom(zz))
         am.add_cascade(label=self.tr("menu_size"), menu=zm)
-        sk = tk.Menu(am, tearoff=0)
+        sk = tk.Menu(am, tearoff=0, font=_menu_font(10))
         self.skin_var = tk.StringVar(value=self.skin)
         self._skin_thumbs = {}
         for sid, label in SKINS:
@@ -4094,7 +4219,7 @@ class ClippyPet:
         m.add_cascade(label=self.tr("menu_appearance"), menu=am)
 
         # ---- 窗口与系统：置顶/免打扰/自启/快捷键/声音/更新 ----
-        wm = tk.Menu(m, tearoff=0)
+        wm = tk.Menu(m, tearoff=0, font=_menu_font(10))
         self.pin_var = tk.BooleanVar(value=self.pin_on)
         self.dnd_var = tk.BooleanVar(value=self.dnd_on)
         self.auto_var = tk.BooleanVar(value=self.autostart_on)
@@ -4114,7 +4239,7 @@ class ClippyPet:
         wm.add_checkbutton(label=self.tr("menu_sound"),
                            variable=self.sound_var,
                            command=self._toggle_sound)
-        sm = tk.Menu(wm, tearoff=0)
+        sm = tk.Menu(wm, tearoff=0, font=_menu_font(10))
         self.sound_choice_var = tk.StringVar(value=self.sound_choice)
         for key in SOUND_KEYS:
             sm.add_radiobutton(label=self.tr("sound_" + key), value=key,
@@ -4130,7 +4255,7 @@ class ClippyPet:
                        command=lambda: self._check_updates(manual=True))
         wm.add_command(label=self.tr("menu_mirror"),
                        command=self._mirror_settings)
-        im = tk.Menu(wm, tearoff=0)
+        im = tk.Menu(wm, tearoff=0, font=_menu_font(10))
         self.interval_var = tk.IntVar(value=self.update_check_hours)
         for hh in (6, 12, 24):
             im.add_radiobutton(label="%dh" % hh, value=hh,

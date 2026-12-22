@@ -252,7 +252,7 @@ class OptimizationTests(unittest.TestCase):
                 self.assertNotIn("dl",Path(dst).parts)
             raise BuildComplete()
         with self.assertRaises(BuildComplete):
-            exec(compile((base/"ClippyPet-v0.2.12.spec").read_text(encoding="utf-8"),"spec","exec"),
+            exec(compile((base/"ClippyPet-v0.2.13.spec").read_text(encoding="utf-8"),"spec","exec"),
                  {"SPECPATH":str(base),"Analysis":capture})
         for skin,_ in cp.SKINS:
             root=base/"assets"/skin

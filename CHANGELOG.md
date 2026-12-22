@@ -2,6 +2,18 @@
 
 Clippy 桌面宠物（likanchen/clippy-pet-desktop）发布记录。
 
+## [v0.2.13] — 2026-12-22（高 DPI 缩放适配）
+
+### 修复
+- 高分辨率屏（150%/200% 缩放）下右键菜单与设置气泡过小：新增 `UI_SCALE`（按主窗口实际 DPI 计算，96 DPI=1x，上限 2.5x），气泡字体、绘图坐标、Canvas 尺寸、点击热区、输入框位置统一按缩放系数放大；右键菜单字体同步放大。
+
+### 工程
+- 新增 4 个高 DPI 回归测试（字体缩放、渲染画布缩放、菜单字体、DPI→系数换算）；无头测试 132 个全部通过。
+- 打包 spec 随版本号改名（`ClippyPet-v0.2.13.spec` / `ClippyPet-v0.2.13-dir.spec`）。
+
+### 下载
+Windows 用户下载 `ClippyPet-v0.2.13-windows.zip`（单文件 onefile，OTA 升级目标）或 `ClippyPet-v0.2.13-windows-dir.zip`（目录包），无需安装 Python。
+
 ## [v0.2.12] — 2026-12-21（设置选单改为气泡、设置对话框锚定宠物）
 
 ### 修复
