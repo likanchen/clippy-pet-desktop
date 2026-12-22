@@ -146,7 +146,7 @@ DEFAULT_SETTINGS_FILE = os.path.join(USER_DATA_DIR, "settings.json")
 LEGACY_SETTINGS_FILE = DEFAULT_SETTINGS_FILE
 
 # ---------------- OTA 更新（GitHub Releases） ----------------
-APP_VERSION = "0.2.14"
+APP_VERSION = "0.2.15"
 clippy_ota.USER_AGENT = "ClippyPet/%s" % APP_VERSION
 GITHUB_REPO = "likanchen/clippy-pet-desktop"
 GITHUB_API_LATEST = "https://api.github.com/repos/%s/releases/latest" % GITHUB_REPO
@@ -1175,6 +1175,8 @@ TR = {
         "hotkey_conflict": "该组合键已被「{n}」使用",
         "tray_toggle": "显示/隐藏 Clippy",
         "clickthrough_on_msg": "已开启点击穿透",
+        "menu_clickthrough_off": "关闭点击穿透模式",
+        "clickthrough_hint": "已开启点击穿透。\n宠物不再接收点击，可在托盘图标右键菜单关闭。",
         "clickthrough_off_msg": "已关闭点击穿透",
         "menu_clickthrough": "点击穿透模式",
         "mirror_label": "镜像前缀（留空则清除）",
@@ -1370,6 +1372,8 @@ TR = {
         "hotkey_conflict": "Already used by {n}",
         "tray_toggle": "Show/hide Clippy",
         "clickthrough_on_msg": "Click-through enabled",
+        "menu_clickthrough_off": "Disable click-through",
+        "clickthrough_hint": "Click-through enabled.\nThe pet no longer receives clicks; disable it from the tray icon menu.",
         "clickthrough_off_msg": "Click-through disabled",
         "menu_clickthrough": "Click-through mode",
         "mirror_label": "Mirror prefix (empty to clear)",
@@ -3534,6 +3538,9 @@ class ClippyPet:
                              lambda icon, item: post("toggle")),
             pystray.MenuItem(lambda item: self.tr("menu_check_update"),
                              lambda icon, item: post("update")),
+            pystray.MenuItem(
+                lambda item: self.tr("menu_clickthrough_off"),
+                lambda icon, item: post("no_clickthrough")),
             pystray.Menu.SEPARATOR,
             pystray.MenuItem(lambda item: self.tr("menu_exit"),
                              lambda icon, item: post("quit")),
@@ -3564,14 +3571,25 @@ class ClippyPet:
 
     def _toggle_clickthrough(self):
         """切换点击穿透：开启后鼠标事件直接传给下层窗口，宠物不再可拖动。"""
-        self._clickthrough_on = self.clickthrough_var.get()
+        self._set_clickthrough(self.clickthrough_var.get())
+
+    def _set_clickthrough(self, on):
+        """统一的穿透开关（右键菜单与托盘共用）。"""
+        self._clickthrough_on = bool(on)
         try:
             hwnd = int(self.root.wm_frame(), 0)
         except Exception:
             hwnd = 0
         ok = set_clickthrough(hwnd, self._clickthrough_on) if hwnd else False
-        self.say(self.tr("clickthrough_on_msg" if ok and self._clickthrough_on
-                         else "clickthrough_off_msg"), auto_hide_ms=3000)
+        if hasattr(self, "clickthrough_var"):
+            self.clickthrough_var.set(self._clickthrough_on)
+        if ok and self._clickthrough_on:
+            # 开启后宠物不再接收点击，明确告知用户可在托盘关闭
+            self.say(self.tr("clickthrough_hint"), auto_hide_ms=6000)
+        else:
+            self.say(self.tr("clickthrough_off_msg"
+                             if ok else "clickthrough_on_msg"),
+                     auto_hide_ms=3000)
 
     def _tray_pump(self):
         if self._quitting:
@@ -3584,6 +3602,8 @@ class ClippyPet:
                     self._tray_toggle_pet()
                 elif action == "update":
                     self._check_updates(manual=True)
+                elif action == "no_clickthrough":
+                    self._set_clickthrough(False)
                 elif action == "quit":
                     self.quit()
         except queue.Empty:

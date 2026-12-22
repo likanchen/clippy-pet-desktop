@@ -2,6 +2,20 @@
 
 Clippy 桌面宠物（likanchen/clippy-pet-desktop）发布记录。
 
+## [v0.2.15] — 2026-12-22（修复点击穿透无法关闭）
+
+### 修复
+- 点击穿透模式开启后宠物不再接收鼠标事件，导致右键菜单无法再关闭穿透：托盘右键菜单新增「关闭点击穿透模式」入口，随时可关闭。
+- 开启穿透时用气泡明确提示「可在托盘图标右键菜单关闭」（延长显示 6 秒）。
+- `set_clickthrough()` 补齐 ctypes argtypes（64 位 HWND 安全），改用 `SetWindowLongPtrW` 返回值判断成败，并在改样式后调用 `SetWindowPos(SWP_FRAMECHANGED)` 确保立即生效。
+
+### 工程
+- 托盘菜单新增 2 个翻译键（中/英）；新增 2 个回归测试（托盘 action 关闭穿透、开启提示文案）；无头测试 135 个全部通过。
+- 打包 spec 随版本号改名（`ClippyPet-v0.2.15.spec` / `ClippyPet-v0.2.15-dir.spec`）。
+
+### 下载
+Windows 用户下载 `ClippyPet-v0.2.15-windows.zip`（单文件 onefile，OTA 升级目标）或 `ClippyPet-v0.2.15-windows-dir.zip`（目录包，长期使用推荐），无需安装 Python。
+
 ## [v0.2.14] — 2026-12-22（全面优化：正确性、性能、架构、体验）
 
 ### 修复（P0）

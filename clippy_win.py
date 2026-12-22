@@ -84,15 +84,22 @@ def set_clickthrough(hwnd, enabled):
         WS_EX_LAYERED = 0x00080000
         WS_EX_TRANSPARENT = 0x00000020
         u.GetWindowLongPtrW.restype = ctypes.c_ssize_t
+        u.GetWindowLongPtrW.argtypes = [wintypes.HWND, ctypes.c_int]
+        u.SetWindowLongPtrW.restype = ctypes.c_ssize_t
+        u.SetWindowLongPtrW.argtypes = [wintypes.HWND, ctypes.c_int,
+                                        ctypes.c_ssize_t]
         style = u.GetWindowLongPtrW(hwnd, GWL_EXSTYLE)
         if enabled:
             new = style | WS_EX_LAYERED | WS_EX_TRANSPARENT
         else:
             new = style & ~WS_EX_TRANSPARENT
-        u.SetWindowLongPtrW(hwnd, GWL_EXSTYLE, new)
+        result = u.SetWindowLongPtrW(hwnd, GWL_EXSTYLE, new)
+        if result == 0:
+            return False
+        # 通知系统样式已变更，否则某些情况下不立即生效
+        u.SetWindowPos(hwnd, None, 0, 0, 0, 0, 0x0001 | 0x0002 | 0x0020)
         return True
     except Exception:
         logger.exception("clickthrough toggle failed")
         return False
-
 

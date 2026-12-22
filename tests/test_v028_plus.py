@@ -876,6 +876,37 @@ class TrayIconTests(unittest.TestCase):
         self.assertGreater(h, 56)
 
 
+class ClickThroughTests(unittest.TestCase):
+    def test_tray_action_disables_clickthrough(self):
+        x = pet()
+        x._clickthrough_on = True
+        x._set_clickthrough = Mock()
+        x._recheck_display = Mock()
+        x.root = Scheduler()
+        x._tray_q = __import__("queue").Queue()
+        x._tray_q.put("no_clickthrough")
+        x._quitting = False
+        x._tray_pump()
+        x._set_clickthrough.assert_called_once_with(False)
+
+    def test_set_clickthrough_updates_var_and_hint(self):
+        x = pet()
+        x._clickthrough_on = False
+        x.clickthrough_var = Mock()
+        x.root = types.SimpleNamespace(wm_frame=lambda: "0x12345")
+        x.say = Mock()
+        with patch.object(cp, "set_clickthrough", return_value=True):
+            cp.ClippyPet._set_clickthrough(x, True)
+        self.assertTrue(x._clickthrough_on)
+        x.clickthrough_var.set.assert_called_once_with(True)
+        self.assertEqual(x.say.call_args[0][0], "clickthrough_hint")
+        x.say.reset_mock()
+        with patch.object(cp, "set_clickthrough", return_value=True):
+            cp.ClippyPet._set_clickthrough(x, False)
+        self.assertFalse(x._clickthrough_on)
+        self.assertEqual(x.say.call_args[0][0], "clickthrough_off_msg")
+
+
 class HotkeyBubbleTests(unittest.TestCase):
     def test_hotkey_bubble_render(self):
         import base64, io
