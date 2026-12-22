@@ -70,3 +70,29 @@ def _mei_pid_candidates(basename):
     return out
 
 
+
+def set_clickthrough(hwnd, enabled):
+    """切换窗口点击穿透（WS_EX_TRANSPARENT | WS_EX_LAYERED）。
+    返回是否成功；非 Windows 或失败返回 False。"""
+    if sys.platform != "win32":
+        return False
+    try:
+        import ctypes
+        from ctypes import wintypes
+        u = ctypes.windll.user32
+        GWL_EXSTYLE = -20
+        WS_EX_LAYERED = 0x00080000
+        WS_EX_TRANSPARENT = 0x00000020
+        u.GetWindowLongPtrW.restype = ctypes.c_ssize_t
+        style = u.GetWindowLongPtrW(hwnd, GWL_EXSTYLE)
+        if enabled:
+            new = style | WS_EX_LAYERED | WS_EX_TRANSPARENT
+        else:
+            new = style & ~WS_EX_TRANSPARENT
+        u.SetWindowLongPtrW(hwnd, GWL_EXSTYLE, new)
+        return True
+    except Exception:
+        logger.exception("clickthrough toggle failed")
+        return False
+
+

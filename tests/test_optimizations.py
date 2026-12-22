@@ -11,21 +11,7 @@ from unittest.mock import Mock, patch
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 import clippy_pet as cp
-
-
-class Scheduler:
-    def __init__(self):
-        self.jobs = {}
-        self.serial = 0
-    def after(self, delay, callback):
-        self.serial += 1
-        self.jobs[self.serial] = (delay, callback)
-        return self.serial
-    def after_cancel(self, token):
-        self.jobs.pop(token, None)
-    def run(self, token):
-        _, callback = self.jobs.pop(token)
-        callback()
+from tests._helpers import Scheduler, drain_until
 
 
 def pet():
@@ -252,7 +238,7 @@ class OptimizationTests(unittest.TestCase):
                 self.assertNotIn("dl",Path(dst).parts)
             raise BuildComplete()
         with self.assertRaises(BuildComplete):
-            exec(compile((base/"ClippyPet-v0.2.13.spec").read_text(encoding="utf-8"),"spec","exec"),
+            exec(compile((base/"ClippyPet-v0.2.14.spec").read_text(encoding="utf-8"),"spec","exec"),
                  {"SPECPATH":str(base),"Analysis":capture})
         for skin,_ in cp.SKINS:
             root=base/"assets"/skin

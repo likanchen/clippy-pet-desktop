@@ -21,8 +21,8 @@ jobs:
           cache-dependency-path: requirements.txt
       - name: Install dependencies
         run: python -m pip install --upgrade pip -r requirements.txt
-      - name: Static checks (pyflakes)
-        run: python -m pyflakes clippy_pet.py clippy_ota.py clippy_win.py make_artifacts.py make_release.py tests/test_ota.py tests/test_v028.py tests/test_v028_plus.py
+      - name: Static checks (ruff)
+        run: python -m ruff check clippy_pet.py clippy_bubble.py clippy_ota.py clippy_win.py make_artifacts.py make_release.py
       - name: Headless unit tests
         run: >-
           python -X faulthandler -c "import faulthandler,unittest,sys;

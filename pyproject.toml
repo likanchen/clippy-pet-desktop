@@ -1,0 +1,12 @@
+[tool.ruff]
+line-length = 120
+target-version = "py310"
+
+[tool.ruff.lint]
+# 只保留语法级错误和未定义名称；历史代码的风格问题不强制
+select = ["E9", "F821", "F811"]
+ignore = []
+
+[tool.ruff.lint.per-file-ignores]
+"tests/*" = ["F821"]
+"make_release.py" = ["F821"]

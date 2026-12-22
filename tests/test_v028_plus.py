@@ -15,6 +15,7 @@ from unittest.mock import Mock, patch
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 import clippy_pet as cp
+from tests._helpers import Scheduler, drain_until
 
 
 class FakeRoot:
@@ -452,6 +453,20 @@ class BubblePriorityTests(unittest.TestCase):
             self.assertEqual(x.bubble.text, "one")
             self.assertEqual(x._bubble_queue, [])
 
+    def test_expired_low_priority_message_dropped(self):
+        with patch.object(cp, "SpeechBubble", FakeBubble):
+            x = pet()
+            x.say = cp.ClippyPet.say.__get__(x, cp.ClippyPet)
+            x.say("ota", priority=30, auto_hide_ms=None)  # no expiry
+            x.say("stale toast", priority=10)     # priority 10, expires
+            # force expiry
+            x._bubble_queue[0] = (10, time.time() - 400, "stale toast",
+                                  [], 3000, None, None, time.time() - 100)
+            x.bubble.hide()
+            x.root.run(next(iter(x.root.jobs)))
+            self.assertIsNone(x.bubble)
+            self.assertEqual(x._bubble_queue, [])
+
 
 class MeiSweepTests(unittest.TestCase):
     def test_pid_candidates(self):
@@ -683,7 +698,8 @@ class SkinDownloadCompletionTests(unittest.TestCase):
         def fake_bg(fn, done):
             done(fn(), None)
 
-        def fake_dl(url, dest, progress_cb=None, cancel=None):
+        def fake_dl(url, dest, progress_cb=None, cancel=None,
+                    keep_part_on_error=False):
             if progress_cb:
                 progress_cb(50)
             return dest
@@ -933,48 +949,42 @@ class HighDpiTests(unittest.TestCase):
     def test_font_scales_with_ui_scale(self):
         old = cp.UI_SCALE
         try:
-            cp.UI_SCALE = 1.0
-            cp._FONT_CACHE.clear()
+            cp._set_ui_scale_value(1.0)
             s1 = cp._load_font(11).size
-            cp.UI_SCALE = 2.0
-            cp._FONT_CACHE.clear()
+            cp._set_ui_scale_value(2.0)
             s2 = cp._load_font(11).size
             self.assertEqual(s1, 11)
             self.assertEqual(s2, 22)
         finally:
-            cp.UI_SCALE = old
-            cp._FONT_CACHE.clear()
+            cp._set_ui_scale_value(old)
 
     def test_render_png_scales_canvas(self):
         import base64, io
         from PIL import Image
         old = cp.UI_SCALE
         try:
-            cp.UI_SCALE = 1.0
-            cp._FONT_CACHE.clear()
+            cp._set_ui_scale_value(1.0)
             data1 = cp.render_speech_png(300, 160, 260, 120, "T", ["x"],
                                          [], "bottom", 150)
             s1 = Image.open(io.BytesIO(base64.b64decode(data1))).size
-            cp.UI_SCALE = 2.0
-            cp._FONT_CACHE.clear()
+            cp._set_ui_scale_value(2.0)
             data2 = cp.render_speech_png(300, 160, 260, 120, "T", ["x"],
                                          [], "bottom", 150)
             s2 = Image.open(io.BytesIO(base64.b64decode(data2))).size
             self.assertEqual(s1, (300, 160))
             self.assertEqual(s2, (600, 320))
         finally:
-            cp.UI_SCALE = old
-            cp._FONT_CACHE.clear()
+            cp._set_ui_scale_value(old)
 
     def test_menu_font_scales(self):
         old = cp.UI_SCALE
         try:
-            cp.UI_SCALE = 1.0
+            cp._set_ui_scale_value(1.0)
             self.assertEqual(cp._menu_font(10)[1], 10)
-            cp.UI_SCALE = 1.5
+            cp._set_ui_scale_value(1.5)
             self.assertEqual(cp._menu_font(10)[1], 15)
         finally:
-            cp.UI_SCALE = old
+            cp._set_ui_scale_value(old)
 
     def test_ui_scale_set_from_root_dpi(self):
         old = cp.UI_SCALE
@@ -983,9 +993,9 @@ class HighDpiTests(unittest.TestCase):
                 def winfo_fpixels(self, what):
                     return 144.0   # 150% DPI
             self.assertEqual(cp._set_ui_scale(FakeRoot()), 1.5)
-            self.assertEqual(cp.UI_SCALE, 1.5)
+            self.assertEqual(cp._bubble.UI_SCALE, 1.5)
         finally:
-            cp.UI_SCALE = old
+            cp._set_ui_scale_value(old)
 
 
 if __name__ == "__main__":

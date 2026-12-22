@@ -111,11 +111,13 @@ def _sha256_of(path):
     return h.hexdigest()
 
 
-def _download_to(url, dest, progress_cb=None, cancel=None):
+def _download_to(url, dest, progress_cb=None, cancel=None,
+                 keep_part_on_error=False):
     """下载 url 到 dest（.part 临时文件 + 原子改名）。
     断点续传：已有 .part 且服务器回 206 时追加续写；回 200 则从头重下。
     progress_cb(0-99) 在下载线程回调，勿直接触碰控件；
-    cancel 为 threading.Event，置位后尽快中止并清理 .part。"""
+    cancel 为 threading.Event，置位后尽快中止并清理 .part。
+    keep_part_on_error=True 时网络失败保留 .part 以便下次续传（皮肤下载用）。"""
     tmp = dest + ".part"
     try:
         if cancel is not None and cancel.is_set():
@@ -150,12 +152,15 @@ def _download_to(url, dest, progress_cb=None, cancel=None):
         if total > 0 and done < total:
             raise IOError("incomplete download: %d/%d bytes" % (done, total))
         os.replace(tmp, dest)
-    finally:
-        if os.path.exists(tmp):
-            try:
-                os.unlink(tmp)
-            except OSError:
-                pass
+    except Exception:
+        cancelled = cancel is not None and cancel.is_set()
+        if (not keep_part_on_error) or cancelled:
+            if os.path.exists(tmp):
+                try:
+                    os.unlink(tmp)
+                except OSError:
+                    pass
+        raise
     return dest
 
 

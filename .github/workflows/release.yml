@@ -83,8 +83,17 @@ jobs:
           $exists = $false
           gh release view $tag *> $null
           if ($LASTEXITCODE -eq 0) { $exists = $true }
-          if ($exists) {
-            gh release upload $tag @files --clobber
-          } else {
-            gh release create $tag @files --title "ClippyPet $tag" --generate-notes
+          if (-not $exists) {
+            gh release create $tag --title "ClippyPet $tag" --generate-notes
+            if ($LASTEXITCODE -ne 0) { throw "release create failed" }
+          }
+          # 逐个上传并重试：gh 批量上传偶发 HTTP 404（已知问题）
+          foreach ($f in $files) {
+            $ok = $false
+            for ($i = 1; $i -le 5 -and -not $ok; $i++) {
+              gh release upload $tag $f --clobber *> $null
+              if ($LASTEXITCODE -eq 0) { $ok = $true } else { Start-Sleep -Seconds 3 }
+            }
+            if (-not $ok) { throw "upload failed: $f" }
+            Write-Host "uploaded $f"
           }
