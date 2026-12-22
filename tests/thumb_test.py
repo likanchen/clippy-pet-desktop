@@ -14,6 +14,8 @@ pet._build_menu()
 thumbs = pet._skin_thumbs
 assert len(thumbs) == len(cp.SKINS), len(thumbs)
 for sid, t in thumbs.items():
-    assert t.width() == 44 and t.height() == 33, (sid, t.width(), t.height())
+    ew = max(44, int(round(58 * cp.UI_SCALE)))
+    eh = max(33, int(round(44 * cp.UI_SCALE)))
+    assert t.width() == ew and t.height() == eh, (sid, t.width(), t.height())
     print(sid, "thumb", t.width(), "x", t.height())
 print("THUMB OK: %d 张缩略图" % len(thumbs))

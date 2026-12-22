@@ -22,7 +22,7 @@ jobs:
       - name: Install dependencies
         run: python -m pip install --upgrade pip -r requirements.txt
       - name: Static checks (ruff)
-        run: python -m ruff check clippy_pet.py clippy_bubble.py clippy_ota.py clippy_win.py make_artifacts.py make_release.py
+        run: python -m ruff check clippy_pet.py clippy_bubble.py clippy_ota.py clippy_win.py clippy_settings.py clippy_update_helper.py clippy_sound.py make_artifacts.py make_release.py
       - name: Headless unit tests
         run: >-
           python -X faulthandler -c "import faulthandler,unittest,sys;
@@ -32,6 +32,8 @@ jobs:
           sys.exit(0 if r.wasSuccessful() else 1)"
       - name: GUI smoke test (Tk)
         run: python -X utf8 tests/smoke_test.py
+      - name: Legacy UI regression scripts (Tk)
+        run: python -X utf8 tests/run_legacy_ui.py
       - name: Build onefile exe
         shell: pwsh
         run: |

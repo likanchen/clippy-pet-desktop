@@ -15,7 +15,7 @@ This project uses **DeepSeekV4-Flash-0731** for vibe coding.
 ![Skin styles](docs/images/skins_preview.png)
 
 - Assets from the official `agents/` directory of [clippyjs/clippy.js](https://github.com/clippyjs/clippy.js), 10 characters: **Clippy** (classic paperclip), Merlin (wizard), Genie (genie), Bonzi (gorilla), Peedy (parrot), Rover (dog), Links (cat), Rocky (rock star), F1 (race driver), Genius (prodigy)
-- Right-click menu → "Skin": each skin shows a **thumbnail preview**, current skin checked
+- Right-click menu → "Skin": each skin shows a **thumbnail preview** (scaled by DPI, sharper on high-DPI screens), current skin checked
 - **Skin-switch transition animation**: old skin plays "Goodbye" → new skin plays "Hello" → back to idle
 - **Per-skin perform-action menus**: only actions that have real animations for that skin are shown (e.g. Rover has the smallest set, its menu shrinks automatically)
 - Semantic mapping falls back automatically (e.g. Rover uses `Money` when `Save` is missing), so every skin can perform actions
@@ -25,6 +25,7 @@ This project uses **DeepSeekV4-Flash-0731** for vibe coding.
 - **Exercise reminder**: every 60 minutes by default, `GetAttention` animation + bubble
 - Right-click menu to **toggle**, **set the interval** (Clippy-style bubble dialog), and configure the **snooze duration** (1–180 min)
 - **Quiet hours**: configurable start/end hour (across midnight, e.g. 22:00–08:00); reminders are silently deferred. Also supports a temporary pause for 30 min / 1 h / 2 h
+- **Reminder history**: right-click "Reminder history" lists the last 6 reminders/update notices (last 30 kept across restarts)
 - Silently skipped during fullscreen DND and deferred to the next cycle
 
 ### 🍅 Pomodoro
@@ -49,10 +50,11 @@ This project uses **DeepSeekV4-Flash-0731** for vibe coding.
 - **Launch at startup** (HKCU registry, user-level, no admin needed)
 - **Resize**: 100% – 400%
 - **Remember window position**: saved after dragging and restored at startup, clamped into the virtual desktop across monitors
-- **High-DPI & multi-monitor**: per-monitor DPI awareness; bubbles always follow the monitor the pet is actually on
+- **High-DPI & multi-monitor**: per-monitor DPI awareness; bubbles always follow the monitor the pet is actually on; moving across monitors with different scaling or changing system scale recomputes sizes, frames and fonts automatically
 
 ### 🌐 Misc
 - **Chinese/English menu toggle**
+- **Alert sounds**: selectable built-in chimes, **volume (25%–100%)** and a **custom WAV** (right-click → Sound)
 - Left-drag / double-click surprise / hover wave
 - **Exit animation**: plays the current skin's "Goodbye" before quitting
 - **Settings persistence**: all settings auto-saved to `settings.json` next to the exe/script (with a `.bak` backup, restored automatically if corrupt)
@@ -63,7 +65,7 @@ This project uses **DeepSeekV4-Flash-0731** for vibe coding.
 ## 🚀 Run
 
 ### Option 1: Run the exe (recommended)
-Build output is the single file `dist/ClippyPet-v0.2.17.exe` (onefile) — double-click to run. **No Python needed**; the single file runs directly.
+Build output is the single file `dist/ClippyPet-v0.2.18.exe` (onefile) — double-click to run. **No Python needed**; the single file runs directly.
 
 ### Option 2: Run from source
 ```bash
@@ -83,9 +85,9 @@ Water/exercise reminders (toggle + settings), Pomodoro (start/stop/settings), pe
 ## 🛠 Build the exe
 
 ```bash
-python -m PyInstaller --noconfirm --clean ClippyPet-v0.2.17.spec
+python -m PyInstaller --noconfirm --clean ClippyPet-v0.2.18.spec
 ```
-- Output: `dist/ClippyPet-v0.2.17.exe` (onefile, bundles all skin assets)
+- Output: `dist/ClippyPet-v0.2.18.exe` (onefile, bundles all skin assets)
 - Generate icon: `python make_icon.py` (creates `clippy.ico` from Clippy's first frame)
 - Settings and rotating error logs live in `%LOCALAPPDATA%\ClippyPet\`. On first launch, legacy settings beside the exe/source are migrated; the old file is retained.
 
@@ -98,7 +100,7 @@ clippy-pet/
 │   ├── <skin>/        # 10 skins: frames/*.png sprite frames + animations.json
 │   └── dl/skins/<skin>/     # Original official assets (agent.js + map.png)
 ├── extract_skins.py         # Skin extraction script (rebuilds assets/<skin>/ from raw assets)
-├── ClippyPet-v0.2.17.spec   # PyInstaller build config
+├── ClippyPet-v0.2.18.spec   # PyInstaller build config
 ├── make_icon.py             # exe icon generator
 ├── launch.py                # Background launcher (Task Scheduler based, survives terminal cleanup)
 ├── run_clippy-pet.bat       # No-console startup script (via Task Scheduler)
@@ -133,7 +135,7 @@ Run the `*_test.py` Windows/Tk desktop scripts under `tests/` as separate proces
 
 ## Dual packages & update notes
 
-- **Dual packages**: `ClippyPet-v0.2.17-windows.zip` is the single-file onefile build (double-click to run; the OTA upgrade target); `ClippyPet-v0.2.17-windows-dir.zip` is the onedir build (no per-launch extraction, faster startup). **Recommended for daily use: the onedir build** — onefile extracts ~24 MB to a temp dir on every launch (2–4 s extra on slow disks), while onedir unpacks once and starts noticeably faster; downloaded skins also sit next to the exe. Pick onefile only when you truly need a single portable file.
+- **Dual packages**: `ClippyPet-v0.2.18-windows.zip` is the single-file onefile build (double-click to run; the OTA upgrade target); `ClippyPet-v0.2.18-windows-dir.zip` is the onedir build (no per-launch extraction, faster startup). **Recommended for daily use: the onedir build** — onefile extracts ~24 MB to a temp dir on every launch (2–4 s extra on slow disks), while onedir unpacks once and starts noticeably faster; downloaded skins also sit next to the exe. Pick onefile only when you truly need a single portable file.
 - **Update mirror**: If GitHub is unreachable, set a mirror prefix in `settings.json`, e.g. `"update_mirror": "https://ghproxy.net"`; downloads fall back to the mirror automatically.
 - **Community translation**: Drop `tr_zh.json` / `tr_en.json` next to the exe (or in the user data dir) to override built-in strings.
-- **Signing notice**: Builds are unsigned; SmartScreen/Defender may warn on first run - choose "Run anyway" or allow-list it. Unrelated to file integrity.
+- **Signing notice**: Builds are unsigned by default; SmartScreen/Defender may warn on first run - choose "Run anyway" or allow-list it. Unrelated to file integrity. If the repository configures `WINDOWS_CERT_PFX` (base64 `.pfx`) and `WINDOWS_CERT_PASSWORD` secrets, the release workflow signs the builds with Authenticode automatically.

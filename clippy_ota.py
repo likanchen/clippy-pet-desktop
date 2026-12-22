@@ -120,41 +120,57 @@ def _download_to(url, dest, progress_cb=None, cancel=None,
     keep_part_on_error=True 时网络失败保留 .part 以便下次续传（皮肤下载用）。"""
     tmp = dest + ".part"
     try:
-        if cancel is not None and cancel.is_set():
-            raise RuntimeError("cancelled")
-        pos = os.path.getsize(tmp) if os.path.exists(tmp) else 0
-        headers = {"User-Agent": USER_AGENT,
-                   "Accept-Encoding": "identity"}
-        mode = "wb"
-        if pos > 0:
-            headers["Range"] = "bytes=%d-" % pos
-            mode = "ab"
-        req = urllib.request.Request(url, headers=headers)
-        with urllib.request.urlopen(req, timeout=UPDATE_HTTP_TIMEOUT) as r:
-            status = getattr(r, "status", 0) or r.getcode()
-            if pos > 0 and status != 206:
-                pos, mode = 0, "wb"        # 服务器不支持续传：从头
-            total = int(r.headers.get("Content-Length") or 0)
-            if pos and status == 206:
-                total += pos               # Content-Length 仅为本次段长
-            done = pos
-            with open(tmp, mode) as f:
-                while True:
-                    if cancel is not None and cancel.is_set():
-                        raise RuntimeError("cancelled")
-                    chunk = r.read(65536)
-                    if not chunk:
-                        break
-                    f.write(chunk)
-                    done += len(chunk)
-                    if progress_cb and total > 0:
-                        progress_cb(min(99, done * 100 // total))
-        if total > 0 and done < total:
-            raise IOError("incomplete download: %d/%d bytes" % (done, total))
-        os.replace(tmp, dest)
-    except Exception:
+        for attempt in range(2):
+            if cancel is not None and cancel.is_set():
+                raise RuntimeError("cancelled")
+            if attempt:
+                # 416 说明旧 .part 不可用（已完整或比远端大）：删除后从头下载
+                try:
+                    if os.path.exists(tmp):
+                        os.unlink(tmp)
+                except OSError:
+                    pass
+            pos = os.path.getsize(tmp) if os.path.exists(tmp) else 0
+            headers = {"User-Agent": USER_AGENT,
+                       "Accept-Encoding": "identity"}
+            mode = "wb"
+            if pos > 0:
+                headers["Range"] = "bytes=%d-" % pos
+                mode = "ab"
+            req = urllib.request.Request(url, headers=headers)
+            try:
+                resp = urllib.request.urlopen(req, timeout=UPDATE_HTTP_TIMEOUT)
+            except urllib.error.HTTPError as e:
+                if e.code == 416 and pos > 0 and attempt == 0:
+                    continue                     # 清掉旧 .part 后重试一次
+                raise
+            with resp as r:
+                status = getattr(r, "status", 0) or r.getcode()
+                if pos > 0 and status != 206:
+                    pos, mode = 0, "wb"    # 服务器不支持续传：从头
+                total = int(r.headers.get("Content-Length") or 0)
+                if pos and status == 206:
+                    total += pos               # Content-Length 仅为本次段长
+                done = pos
+                with open(tmp, mode) as f:
+                    while True:
+                        if cancel is not None and cancel.is_set():
+                            raise RuntimeError("cancelled")
+                        chunk = r.read(65536)
+                        if not chunk:
+                            break
+                        f.write(chunk)
+                        done += len(chunk)
+                        if progress_cb and total > 0:
+                            progress_cb(min(99, done * 100 // total))
+            if total > 0 and done < total:
+                raise IOError("incomplete download: %d/%d bytes" % (done, total))
+            os.replace(tmp, dest)
+            return dest
+    except Exception as err:
         cancelled = cancel is not None and cancel.is_set()
-        if (not keep_part_on_error) or cancelled:
+        bad_part = isinstance(err, urllib.error.HTTPError) and err.code == 416
+        if (not keep_part_on_error) or cancelled or bad_part:
             if os.path.exists(tmp):
                 try:
                     os.unlink(tmp)

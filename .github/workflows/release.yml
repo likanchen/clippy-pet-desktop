@@ -19,6 +19,8 @@ jobs:
     env:
       PYTHONUTF8: "1"
       PYTHONIOENCODING: "utf-8"
+      WIN_CERT_PFX: ${{ secrets.WINDOWS_CERT_PFX }}
+      WIN_CERT_PASSWORD: ${{ secrets.WINDOWS_CERT_PASSWORD }}
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-python@v5
@@ -37,7 +39,7 @@ jobs:
             echo "VERSION=${GITHUB_REF_NAME#v}" >> "$GITHUB_ENV"
           fi
       - name: Static checks
-        run: python -m pyflakes clippy_pet.py clippy_ota.py clippy_win.py make_artifacts.py make_release.py
+        run: python -m ruff check clippy_pet.py clippy_bubble.py clippy_ota.py clippy_win.py clippy_settings.py clippy_update_helper.py clippy_sound.py make_artifacts.py make_release.py
       - name: Run tests
         run: >-
           python -X faulthandler -c "import faulthandler,unittest,sys;
@@ -45,12 +47,34 @@ jobs:
           r=unittest.TextTestRunner(verbosity=2).run(
           unittest.defaultTestLoader.discover('tests'));
           sys.exit(0 if r.wasSuccessful() else 1)"
+      - name: GUI smoke test (Tk)
+        run: python -X utf8 tests/smoke_test.py
+      - name: Legacy UI regression scripts (Tk)
+        run: python -X utf8 tests/run_legacy_ui.py
       - name: Build onefile
         shell: pwsh
         run: python -m PyInstaller --noconfirm --clean "ClippyPet-v$env:VERSION.spec"
       - name: Build onedir
         shell: pwsh
         run: python -m PyInstaller --noconfirm --clean --distpath dist-dir "ClippyPet-v$env:VERSION-dir.spec"
+      - name: Optional Authenticode signing
+        if: env.WIN_CERT_PFX != ''
+        shell: pwsh
+        run: |
+          $pfx = Join-Path $env:RUNNER_TEMP "cert.pfx"
+          [IO.File]::WriteAllBytes($pfx, [Convert]::FromBase64String($env:WIN_CERT_PFX))
+          $signtool = Get-ChildItem "C:\Program Files (x86)\Windows Kits\10\bin" -Recurse -Filter signtool.exe -ErrorAction SilentlyContinue |
+            Where-Object { $_.FullName -match 'x64' } | Select-Object -First 1 -ExpandProperty FullName
+          if (-not $signtool) { throw "signtool.exe not found" }
+          $targets = @("dist\ClippyPet-v$env:VERSION.exe",
+                       "dist-dir\ClippyPet-v$env:VERSION\ClippyPet-v$env:VERSION.exe")
+          foreach ($t in $targets) {
+            if (Test-Path $t) {
+              & $signtool sign /f $pfx /p $env:WIN_CERT_PASSWORD /fd sha256 /tr http://timestamp.digicert.com /td sha256 $t
+              if ($LASTEXITCODE -ne 0) { throw "signing failed: $t" }
+            }
+          }
+          Remove-Item $pfx -Force -ErrorAction SilentlyContinue
       - name: Packaged exe startup smoke (pet_diag.log)
         shell: pwsh
         run: |

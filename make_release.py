@@ -79,15 +79,22 @@ def main():
     if cur == v:
         raise SystemExit("version unchanged")
 
-    # 1) 版本号 + 全库版本引用
+    # 1) 版本号 + 全库版本引用（dry-run 只打印计划，不落盘）
     src = re.sub(r'APP_VERSION = "[^"]+"', 'APP_VERSION = "%s"' % v, src, count=1)
-    src_path.write_text(src, encoding="utf-8")
+    if dry:
+        print("would update APP_VERSION -> %s" % v)
+    else:
+        src_path.write_text(src, encoding="utf-8")
     for rel in ("README.md", "README.en.md", "tests/frozen_test.py",
                 "tests/test_optimizations.py"):
         p = BASE / rel
         t = p.read_text(encoding="utf-8")
-        p.write_text(t.replace("ClippyPet-v%s" % cur, "ClippyPet-v%s" % v),
-                     encoding="utf-8")
+        new_t = t.replace("ClippyPet-v%s" % cur, "ClippyPet-v%s" % v)
+        if new_t != t:
+            if dry:
+                print("would update version refs in %s" % rel)
+            else:
+                p.write_text(new_t, encoding="utf-8")
 
     # 2) spec 改名 + 内部 EXE 名
     old_spec = BASE / ("ClippyPet-v%s.spec" % cur)
@@ -95,17 +102,23 @@ def main():
     if old_spec.exists():
         t = old_spec.read_text(encoding="utf-8")
         t = t.replace("ClippyPet-v%s" % cur, "ClippyPet-v%s" % v)
-        new_spec.write_text(t, encoding="utf-8")
-        run(["git", "rm", "-q", old_spec.name], dry, check=False)
-        run(["git", "add", new_spec.name], dry)
+        if dry:
+            print("would rename %s -> %s" % (old_spec.name, new_spec.name))
+        else:
+            new_spec.write_text(t, encoding="utf-8")
+            run(["git", "rm", "-q", old_spec.name], dry, check=False)
+            run(["git", "add", new_spec.name], dry)
     old_dir_spec = BASE / ("ClippyPet-v%s-dir.spec" % cur)
     new_dir_spec = BASE / ("ClippyPet-v%s-dir.spec" % v)
     if old_dir_spec.exists():
         t = old_dir_spec.read_text(encoding="utf-8")
         t = t.replace("ClippyPet-v%s" % cur, "ClippyPet-v%s" % v)
-        new_dir_spec.write_text(t, encoding="utf-8")
-        run(["git", "rm", "-q", old_dir_spec.name], dry, check=False)
-        run(["git", "add", new_dir_spec.name], dry)
+        if dry:
+            print("would rename %s -> %s" % (old_dir_spec.name, new_dir_spec.name))
+        else:
+            new_dir_spec.write_text(t, encoding="utf-8")
+            run(["git", "rm", "-q", old_dir_spec.name], dry, check=False)
+            run(["git", "add", new_dir_spec.name], dry)
 
     # 3) CHANGELOG 顶部插入
     cl_path = BASE / args.changelog
@@ -117,8 +130,11 @@ def main():
     idx = text.find("\n## [")
     if idx < 0:
         raise SystemExit("CHANGELOG has no existing entry to anchor on")
-    ch.write_text(text[:idx + 1] + "\n" + changelog_md + "\n" + text[idx + 1:],
-                  encoding="utf-8")
+    if dry:
+        print("would insert changelog into CHANGELOG.md")
+    else:
+        ch.write_text(text[:idx + 1] + "\n" + changelog_md + "\n" + text[idx + 1:],
+                      encoding="utf-8")
 
     # 4) 无头测试
     run([sys.executable, "-X", "faulthandler", "-c",

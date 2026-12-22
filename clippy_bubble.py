@@ -291,17 +291,6 @@ _LOGIC_FONT_CACHE = {}  # 逻辑字体缓存（不随 DPI，仅供排版测量�
 UI_SCALE = 1.0
 
 
-def _safe_call(label, fn, *args, default=None, report=False, **kwargs):
-    """统一异常包装：关键路径记日志 + 诊断，report=True 时让调用方决定提示。
-    纯兜底路径（如消息框失败）不用这个函数，避免噪声。"""
-    try:
-        return fn(*args, **kwargs)
-    except Exception as e:
-        logger.exception("%s failed: %s", label, e)
-        _diag("%s-FAIL %s" % (label, _short_err(e)))
-        return default
-
-
 def _set_ui_scale(root):
     """根据主窗口实际 DPI 计算 UI 缩放系数（96 DPI 为 1x，上限 2.5）。"""
     global UI_SCALE
@@ -369,7 +358,7 @@ def _draw_button(d, x1, y1, x2, y2, text, font):
 
 def render_bubble_png(w, h, title, work_label, break_label,
                       ok_text, cancel_text, tail_edge="bottom",
-                      tail_pos=158, single=False):
+                      tail_pos=158, single=False, body_w=300, body_h=152):
     """整张渲染原版 Clippy 风格气泡：淡黄底圆角矩形 + 黑边 + 三角尾巴。
     尾巴可朝下/上/左/右（tail_edge），tail_pos 为尾巴在对边上正对
     Clippy 中心的坐标。圆角外填充 MAGENTA 色键（窗口透明），
@@ -386,20 +375,27 @@ def render_bubble_png(w, h, title, work_label, break_label,
     ox = TAIL_LEN if tail_edge == "left" else 0
     oy = TAIL_LEN if tail_edge == "top" else 0
     tp = tail_pos
+    bx0, by0 = BODY_X0, BODY_Y0
+    bx1, by1 = body_w - 4, body_h - 4
+    dx = (body_w - 300) / 2.0          # 居中/右侧元素随 body 宽度平移
+    dy = body_h - 152                  # 底部按钮随 body 高度平移
 
     # 气泡主体：淡黄底圆角矩形 + 黑边框（随尾巴方向平移）
-    d.rounded_rectangle([BODY_X0 + ox, BODY_Y0 + oy,
-                         BODY_X1 + ox, BODY_Y1 + oy],
+    d.rounded_rectangle([bx0 + ox, by0 + oy, bx1 + ox, by1 + oy],
                         radius=16, fill=CREAM, outline=BLACK, width=2)
     # 三角尾巴（淡黄填充 + 两条斜边黑线，正对 Clippy 中心）
     if tail_edge == "bottom":
-        tri = [(tp - 13, 148), (tp + 13, 148), (tp, 170)]
+        tri = [(tp - 13, by1 + oy), (tp + 13, by1 + oy),
+               (tp, by1 + oy + TAIL_LEN)]
     elif tail_edge == "top":
-        tri = [(tp - 13, 26), (tp + 13, 26), (tp, 4)]
+        tri = [(tp - 13, by0 + oy), (tp + 13, by0 + oy),
+               (tp, by0 + oy - TAIL_LEN)]
     elif tail_edge == "left":
-        tri = [(26, tp - 13), (26, tp + 13), (4, tp)]
+        tri = [(bx0 + ox, tp - 13), (bx0 + ox, tp + 13),
+               (bx0 + ox - TAIL_LEN, tp)]
     else:  # right
-        tri = [(296, tp - 13), (296, tp + 13), (318, tp)]
+        tri = [(bx1 + ox, tp - 13), (bx1 + ox, tp + 13),
+               (bx1 + ox + TAIL_LEN, tp)]
     d.polygon(tri, fill=CREAM)
     # 盖掉圆角矩形底边黑线在三角根部的残留（原版无此横线）
     d.line([tri[0], tri[1]], fill=CREAM, width=3)
@@ -407,24 +403,26 @@ def render_bubble_png(w, h, title, work_label, break_label,
     d.line([tri[1], tri[2]], fill=BLACK, width=2)
 
     # 标题 / 标签（随 body 平移）
-    d.text((150 + ox, 26 + oy), title, font=f_title, fill=BLACK, anchor="mm")
+    d.text((150 + dx + ox, 26 + oy), title, font=f_title, fill=BLACK, anchor="mm")
     d.text((28 + ox, 59 + oy), work_label, font=f_body, fill=BLACK, anchor="lm")
     if not single:
         d.text((28 + ox, 93 + oy), break_label, font=f_body,
                fill=BLACK, anchor="lm")
     # 输入框白底（无边框 Entry 将叠放其上）
-    d.rectangle([168 + ox, 46 + oy, 242 + ox, 72 + oy],
+    d.rectangle([168 + dx + ox, 46 + oy, 242 + dx + ox, 72 + oy],
                 fill=(255, 255, 255), outline=(128, 128, 128))
     if not single:
-        d.rectangle([168 + ox, 80 + oy, 242 + ox, 106 + oy],
+        d.rectangle([168 + dx + ox, 80 + oy, 242 + dx + ox, 106 + oy],
                     fill=(255, 255, 255), outline=(128, 128, 128))
     # 按钮
-    _draw_button(d, 72 + ox, 112 + oy, 138 + ox, 140 + oy, ok_text, f_btn)
-    _draw_button(d, 162 + ox, 112 + oy, 228 + ox, 140 + oy, cancel_text, f_btn)
+    _draw_button(d, 72 + dx + ox, 112 + dy + oy,
+                 138 + dx + ox, 140 + dy + oy, ok_text, f_btn)
+    _draw_button(d, 162 + dx + ox, 112 + dy + oy,
+                 228 + dx + ox, 140 + dy + oy, cancel_text, f_btn)
 
     # 形状外强制填充色键（与绘制用同一圆角矩形/三角形几何）
-    _punch_transparent(img, [BODY_X0 + ox, BODY_Y0 + oy,
-                             BODY_X1 + ox, BODY_Y1 + oy], tri, scale=UI_SCALE)
+    _punch_transparent(img, [bx0 + ox, by0 + oy, bx1 + ox, by1 + oy], tri,
+                       scale=UI_SCALE)
 
     buf = io.BytesIO()
     img.save(buf, format="PNG")
@@ -1068,17 +1066,22 @@ class BubbleHotkeys(tk.Toplevel):
         self._combo_labels = {}
         for action, y in rows:
             lbl = tk.Label(self, text="", bg="#F7F7C8", fg="#111111",
-                           bd=0, width=18, anchor="w",
+                           bd=0, padx=0, pady=0, highlightthickness=0,
+                           anchor="w",
                            font=("Consolas", 10))
             cv.create_window(int((150 + ox) * UI_SCALE),
-                             int((y + oy) * UI_SCALE), anchor="nw", window=lbl)
+                             int((y + oy) * UI_SCALE), anchor="nw",
+                             width=int(round(132 * UI_SCALE)), window=lbl)
             self._combo_labels[action] = lbl
         self._status = tk.StringVar(value="")
         st = tk.Label(self, textvariable=self._status, bg="#F7F7C8",
-                      fg="#B00020", bd=0, anchor="w", width=44)
+                      fg="#B00020", bd=0, padx=0, pady=0,
+                      highlightthickness=0, anchor="w")
         cv.create_window(int((18 + ox) * UI_SCALE),
                          int((HOTKEY_STATUS_Y + oy) * UI_SCALE),
-                         anchor="nw", window=st)
+                         anchor="nw",
+                         width=int(round((body_w - 36) * UI_SCALE)),
+                         window=st)
         shift = lambda r: (r[0] + ox, r[1] + oy, r[2] + ox, r[3] + oy)
         self._hits = [(tuple(int(v * UI_SCALE) for v in shift(r)),
                        "edit:" + a)
@@ -1139,8 +1142,9 @@ class BubbleHotkeys(tk.Toplevel):
             return "break"
         action = self._capturing
         self._capturing = None
-        self._on_change(action, mods, key)
-        self._refresh()
+        accepted = self._on_change(action, mods, key)
+        if accepted is not False:
+            self._refresh()
         self.focus_force()
         return "break"
 
@@ -1250,7 +1254,9 @@ class SettingsDialog(tk.Toplevel):
                          font=("Microsoft YaHei UI", 10))
             self._widgets.append(e)
             cv.create_window(int((205 + ox) * UI_SCALE),
-                             int(y * UI_SCALE), window=e)
+                             int(y * UI_SCALE),
+                             width=int(round(56 * UI_SCALE)),
+                             height=int(round(24 * UI_SCALE)), window=e)
 
         # 按钮热区（与渲染坐标一致）
         self._btn_ok = (int((72 + ox) * UI_SCALE), int((112 + oy) * UI_SCALE),

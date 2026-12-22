@@ -41,6 +41,17 @@ def _virtual_screen():
     return 0, 0, 1920, 1080
 
 
+def _get_window_dpi(hwnd):
+    """返回窗口当前所在显示器的 DPI（Windows 10 1607+）；取不到返回 0。"""
+    try:
+        import ctypes
+        if sys.platform != "win32" or not hwnd:
+            return 0
+        return int(ctypes.windll.user32.GetDpiForWindow(hwnd))
+    except Exception:
+        return 0
+
+
 _PYI_CHILD_ENV_VARS = ("_PYI_APPLICATION_HOME_DIR",
                        "_PYI_PARENT_PROCESS_LEVEL",
                        "_PYI_ARCHIVE_FILE", "_PYI_SPLASH_IPC",
