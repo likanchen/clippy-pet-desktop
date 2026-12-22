@@ -97,9 +97,12 @@ def set_clickthrough(hwnd, enabled):
         if result == 0:
             return False
         # 通知系统样式已变更，否则某些情况下不立即生效
+        u.SetWindowPos.restype = wintypes.BOOL
+        u.SetWindowPos.argtypes = [wintypes.HWND, wintypes.HWND, ctypes.c_int,
+                                   ctypes.c_int, ctypes.c_int, ctypes.c_int,
+                                   ctypes.c_uint]
         u.SetWindowPos(hwnd, None, 0, 0, 0, 0, 0x0001 | 0x0002 | 0x0020)
         return True
     except Exception:
         logger.exception("clickthrough toggle failed")
         return False
-

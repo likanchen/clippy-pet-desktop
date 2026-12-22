@@ -907,6 +907,92 @@ class ClickThroughTests(unittest.TestCase):
         self.assertEqual(x.say.call_args[0][0], "clickthrough_off_msg")
 
 
+    def test_clickthrough_failure_rolls_back_state(self):
+        x = pet()
+        x._clickthrough_on = True
+        x.clickthrough_var = Mock()
+        x.root = types.SimpleNamespace(wm_frame=lambda: "0x12345")
+        x.say = Mock()
+        with patch.object(cp, "set_clickthrough", return_value=False):
+            cp.ClippyPet._set_clickthrough(x, False)
+        self.assertTrue(x._clickthrough_on)
+        x.clickthrough_var.set.assert_called_once_with(True)
+        self.assertEqual(x.say.call_args[0][0], "clickthrough_fail")
+
+
+class DialogHideTests(unittest.TestCase):
+    def test_dialog_hide_releases_and_notify_without_cancel(self):
+        for cls in (cp.BubbleInput, cp.BubbleHotkeys, cp.SettingsDialog):
+            obj = cls.__new__(cls)
+            cb = Mock()
+            obj._hide_cb = cb
+            obj.on_cancel = Mock()
+            obj._on_close = Mock()
+            obj._capturing = "save"
+            obj.grab_release = Mock()
+            obj.destroy = Mock()
+            cls.hide(obj)
+            cb.assert_called_once()
+            obj.grab_release.assert_called_once()
+            obj.destroy.assert_called_once()
+            obj.on_cancel.assert_not_called()
+            obj._on_close.assert_not_called()
+
+
+class PomodoroTimerTests(unittest.TestCase):
+    def test_work_end_schedules_only_one_break_timer(self):
+        x = pet()
+        x.root = Scheduler()
+        x.pomo_running = True
+        x.pomo_phase = "work"
+        x.pomo_end_ts = time.time() - 1
+        x.pomo_count = 0
+        x.pomo_job = None
+
+        def start_break():
+            x.pomo_phase = "break"
+            x.pomo_end_ts = time.time() + 300
+            x.root.after(1000, x._tick_pomodoro)
+
+        x._start_break_phase = start_break
+        cp.ClippyPet._tick_pomodoro(x)
+        self.assertEqual(len(x.root.jobs), 1,
+                         "work end must not leave a second pomodoro timer")
+
+
+class OneShotFrameTests(unittest.TestCase):
+    def test_full_animation_keeps_photo_reference(self):
+        """一次性动画帧不进缓存，但当前帧的 PhotoImage 必须被保活。"""
+        x = pet()
+        x.root = Scheduler()
+        x._after_anim = None
+        x._dnd_active = x._quitting = False
+        x._seq = [{"f": "frm", "d": 16}, {"f": "frm2", "d": 16}]
+        x._cur = None
+        x._ai = 0
+        x._use_exit = False
+        x._anim_speed = 1
+        x._full_anim = True
+        x._steps = 0
+        x._anim_ms = 0
+        x._exit_steps = 0
+        x._loop = False
+        x._on_done = None
+        x._exiting = False
+        x._anim_priority = 0
+        x._last_drawn = None
+        x._photo = lambda key, cache=True: "PHOTO cache=%s" % cache
+
+        class _Canvas:
+            def itemconfig(self, *a, **k):
+                pass
+
+        x.canvas = _Canvas()
+        x._img_item = 1
+        cp.ClippyPet._step(x)
+        self.assertEqual(x._cur_img, "PHOTO cache=False")
+
+
 class HotkeyBubbleTests(unittest.TestCase):
     def test_hotkey_bubble_render(self):
         import base64, io
@@ -974,6 +1060,52 @@ class GreenFringeTests(unittest.TestCase):
                 if bad:
                     break
         self.assertEqual(bad, [], "rover source frames still have green pixels")
+
+    def test_green_screen_detection_distinguishes_chroma_keys(self):
+        from PIL import Image
+        # 绿幕素材（rover 类）：透明像素 RGB 偏绿
+        green_key = Image.new("RGBA", (10, 10), (0, 255, 0, 0))
+        green_key.putpixel((5, 5), (120, 200, 120, 255))
+        self.assertTrue(cp._is_green_screen(green_key))
+        # 青幕素材（peedy 类）：透明像素 RGB 为青色 → 不算绿幕
+        cyan_key = Image.new("RGBA", (10, 10), (0, 255, 255, 0))
+        cyan_key.putpixel((5, 5), (60, 180, 60, 255))
+        self.assertFalse(cp._is_green_screen(cyan_key))
+
+    def test_peedy_green_body_not_removed_by_fringe_filter(self):
+        """peedy 是绿色鹦鹉，不能套用 rover 的绿边清理（否则主体被抠空）。"""
+        from PIL import Image
+        import glob
+        base = Path(__file__).resolve().parents[1]
+        files = glob.glob(str(base / "assets" / "peedy" / "frames" / "*.png"))
+        self.assertTrue(files)
+        im = Image.open(files[0]).convert("RGBA")
+        self.assertFalse(cp._is_green_screen(im))
+        green_before = sum(1 for px in im.getdata()
+                           if px[3] > 0 and px[1] > px[0] + 20 and px[1] > px[2] + 20)
+        fake = types.SimpleNamespace(zoom=1, size=im.size)
+        out = cp.ClippyPet._fix_edges(fake, im.copy())
+        green_after = sum(1 for px in out.getdata()
+                          if px[3] > 0 and px[1] > px[0] + 20 and px[1] > px[2] + 20)
+        self.assertGreater(green_before, 1000)
+        self.assertGreater(green_after, green_before * 0.8,
+                           "peedy green body must survive _fix_edges")
+
+
+class SkinZipSecurityTests(unittest.TestCase):
+    def test_zip_slip_entry_rejected(self):
+        import tempfile
+        import zipfile
+        with tempfile.TemporaryDirectory() as td:
+            root = os.path.join(td, "skins")
+            zp = os.path.join(td, "bad.zip")
+            with zipfile.ZipFile(zp, "w") as z:
+                z.writestr("../evil.txt", "x")
+            with patch.object(cp, "_skin_root", lambda: root):
+                with self.assertRaises(RuntimeError):
+                    cp._install_skin_zip(zp, "rover")
+            self.assertFalse(os.path.exists(os.path.join(td, "evil.txt")))
+            self.assertFalse(os.path.exists(os.path.join(root, "evil.txt")))
 
 
 class HighDpiTests(unittest.TestCase):
@@ -1053,6 +1185,61 @@ class HighDpiTests(unittest.TestCase):
             p2 = cp._pet_pixel_size(124, 93, 1.5)
             self.assertLessEqual(abs(p2[0] - p1[0] * 2), 1)
             self.assertLessEqual(abs(p2[1] - p1[1] * 2), 1)
+        finally:
+            cp._set_ui_scale_value(old)
+
+    def test_plan_tail_bubble_uses_physical_size_at_high_dpi(self):
+        """高 DPI 下气泡窗口按物理尺寸摆放，不能再压住宠物。"""
+        old = cp.UI_SCALE
+        try:
+            cp._set_ui_scale_value(1.5)
+            bx, by, w2, h2, edge, tp, ox, oy = cp.plan_tail_bubble(
+                800, 400, 186, 140, 320, 130, 0, 0, 1920, 1080)
+            win_h = int(round(h2 * 1.5))
+            win_w = int(round(w2 * 1.5))
+            self.assertEqual(edge, "bottom")
+            # 气泡窗口底边应在宠物上方 6px（旧逻辑在 1.5x 会覆盖宠物 ~60px）
+            self.assertEqual(by + win_h, 400 - 6)
+            self.assertGreaterEqual(bx, 4)
+            self.assertLessEqual(bx + win_w, 1920 - 4)
+            # 尾巴尖折算回物理坐标后正对宠物中心
+            self.assertLessEqual(abs(bx + tp * 1.5 - (800 + 186 // 2)), 2)
+        finally:
+            cp._set_ui_scale_value(old)
+
+    def test_wrap_text_breaks_long_cjk_lines(self):
+        """无空格中文长句要按字符折行，不能溢出气泡。"""
+        old = cp.UI_SCALE
+        try:
+            cp._set_ui_scale_value(1.5)
+            f = cp._load_logic_font(11)
+            text = "这是一条较长的提醒消息，用来检查多行文本在气泡里的换行与按钮位置是否对齐。"
+            lines = cp._wrap_text(text, f, 220)
+            self.assertGreater(len(lines), 1)
+            self.assertEqual("".join(lines), text)
+            for line in lines:
+                self.assertLessEqual(f.getlength(line), 220 + 12)
+        finally:
+            cp._set_ui_scale_value(old)
+
+    def test_button_text_centered_at_high_dpi(self):
+        """_draw_button 的文字 bbox 应居中于按钮（高 DPI 下不再偏移）。"""
+        from PIL import Image
+        old = cp.UI_SCALE
+        try:
+            cp._set_ui_scale_value(1.5)
+            im = Image.new("RGB", (int(150 * 1.5), int(60 * 1.5)), (247, 247, 200))
+            d = cp._ScaledDraw(im)
+            cp._draw_button(d, 10, 10, 110, 40, "确定", cp._load_font(11))
+            dark = [(x, y) for y in range(im.height) for x in range(im.width)
+                    if all(c < 80 for c in im.getpixel((x, y)))]
+            self.assertTrue(dark)
+            xs = [p[0] for p in dark]
+            ys = [p[1] for p in dark]
+            cx = (min(xs) + max(xs)) / 2
+            cy = (min(ys) + max(ys)) / 2
+            self.assertLessEqual(abs(cx - 90), 3)
+            self.assertLessEqual(abs(cy - 37.5), 3)
         finally:
             cp._set_ui_scale_value(old)
 

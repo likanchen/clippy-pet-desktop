@@ -8,7 +8,10 @@ sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 import clippy_pet as cp
 
 # 重定向设置文件到临时路径，避免测试污染真实用户设置
-cp.SETTINGS_FILE = os.path.join(tempfile.mkdtemp(), "smoke_settings.json")
+_tmpdir = tempfile.mkdtemp()
+cp.SETTINGS_FILE = os.path.join(_tmpdir, "smoke_settings.json")
+cp.LEGACY_SETTINGS_FILE = os.path.join(_tmpdir, "legacy_settings.json")
+cp.DEFAULT_SETTINGS_FILE = cp.LEGACY_SETTINGS_FILE
 
 pet = cp.ClippyPet()
 pet.root.update()

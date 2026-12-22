@@ -10,6 +10,7 @@ import argparse
 import re
 import subprocess
 import sys
+import time
 from pathlib import Path
 
 BASE = Path(__file__).resolve().parent
@@ -36,6 +37,25 @@ def exe_size_suspicious(path, min_bytes=20 * 1024 * 1024):
         return not path.exists() or path.stat().st_size < min_bytes
     except OSError:
         return True
+
+
+def _upload_asset(tag, path, dry, attempts=5, delay=3):
+    """逐个上传 release 资产并重试：gh 批量上传偶发 HTTP 404（已知问题）。"""
+    cmd = ["gh", "release", "upload", tag, str(path), "--clobber"]
+    for i in range(attempts):
+        if dry:
+            print("+", " ".join(cmd))
+            return True
+        p = subprocess.run(cmd, cwd=BASE, capture_output=True, text=True,
+                           encoding="utf-8", errors="replace")
+        if p.returncode == 0:
+            print("uploaded %s" % Path(path).name)
+            return True
+        print("upload attempt %d failed for %s: %s"
+              % (i + 1, Path(path).name, (p.stderr or p.stdout)[-300:]))
+        if i + 1 < attempts:
+            time.sleep(delay)
+    return False
 
 
 def main():
@@ -139,10 +159,17 @@ def main():
     if not args.skip_release and not dry:
         m = re.match(r"## \[v[^\]]+\] — (.+)", changelog_md.splitlines()[0])
         title = "v%s: %s" % (v, m.group(1)) if m else "v%s" % v
-        run(["gh", "release", "create", "v%s" % v,
-             *[str(p) for p in rel_assets], str(dist / "SHA256SUMS.txt"),
-             "--title", title,
-             "--notes-file", str(cl_path)], dry)
+        tag = "v%s" % v
+        view = subprocess.run(["gh", "release", "view", tag], cwd=BASE,
+                              capture_output=True)
+        if view.returncode != 0:
+            run(["gh", "release", "create", tag, "--title", title,
+                 "--notes-file", str(cl_path)], dry)
+        else:
+            print("release %s already exists; uploading assets" % tag)
+        for asset in [*rel_assets, dist / "SHA256SUMS.txt"]:
+            if not _upload_asset(tag, asset, dry):
+                raise SystemExit("upload failed: %s" % asset)
 
 
 if __name__ == "__main__":

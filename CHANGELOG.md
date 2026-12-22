@@ -2,6 +2,33 @@
 
 Clippy 桌面宠物（likanchen/clippy-pet-desktop）发布记录。
 
+## [v0.2.17] — 2026-12-22（高 DPI 气泡错位修复 + 全代码审计修 bug）
+
+### 高 DPI 修复
+- **气泡与助手错位**：`plan_tail_bubble` 方位判定/夹紧/尾巴对准改用物理尺寸（`body × UI_SCALE`），返回的逻辑尺寸不变；此前按逻辑尺寸摆放，高 DPI 下窗口实际更大，气泡会压住宠物（1.5x 实测重叠约 59px）且尾巴不指向宠物。
+- **气泡文字/按钮错位**：引入 `_load_logic_font`（不随 DPI）专用于排版测量，`_load_font`（已放大）只用于渲染；修复多行文本行距、按钮文字居中、菜单项文字垂直居中、强调下划线长度等的双重缩放。中文无空格长句按字符换行，不再溢出气泡。
+- **pet 帧在高 DPI 下不放大**：`_fix_edges` 原先仅在 `zoom != 1` 时缩放，zoom=1 + 150% DPI 时画布放大而帧未放大；改为按目标尺寸（`zoom × UI_SCALE`）判断。
+- 设置气泡主体高度改为与实际内容一致（152），修复 v0.2.12 起窗口底部多出 48px、尾巴悬空的问题；BubbleInput 输入框高度随 DPI 缩放。
+
+### 全代码审计修复
+- **peedy 被绿边滤镜误删主体**：`_remove_green_fringe` 现在仅用于绿幕素材（`_is_green_screen`，如 rover），peedy（青色幕、绿色鹦鹉）等不再被清空 82% 像素。
+- **设置对话框缺失 `hide()`**：为 BubbleInput / BubbleHotkeys / SettingsDialog 补齐；被更高优先级气泡替换、全屏免打扰、托盘隐藏、退出时能正确销毁并释放 grab，不再留下孤儿窗口。
+- **一次性动画帧被 GC 后不显示**：不缓存的 PhotoImage 由 `_cur_img` 保活，修复换肤/退出等完整动画可能空白。
+- **BubbleInput 按 Esc** 改走 `_cancel`（此前直接 destroy，不回一级设置菜单、不清理引用）。
+- **番茄钟双重计时器**：工作阶段结束后 `_tick_pomodoro` 不再额外再排一个定时器。
+- **点击穿透切换失败时状态回滚**，并新增失败提示文案；热点键重配/重启事件模式时不再因窗口类已注册而退化；唤醒时同步清除托盘隐藏状态、DND 期间不抢焦点；全屏检测/托盘/唤醒泵异常后仍续排；免打扰恢复时尊重托盘隐藏。
+- **设置窗口替换旧气泡**：`_track_bubble` 先收起已有气泡，避免孤儿窗口；DND 隐藏对话框时不再因异常中断检测链。
+- **安全**：皮肤 zip 解压拒绝 `..` 穿越、绝对路径与符号链接（Zip Slip）；`set_clickthrough` 补齐 `SetWindowPos` 参数类型。
+- 翻译表去除重复 `btn_cancel` 键；`__all__` 合并（此前被后续赋值覆盖）；清理未用 import。
+- `make_release.py` 改为先建 release 再逐个上传且重试（规避 gh 批量上传 404）；smoke 测试隔离旧设置文件，避免用户 DND 设置导致误报。
+
+### 工程
+- 新增 14 个回归测试；无头测试 147 个全部通过；150% DPI 真实 Tk 探测（宠物帧/气泡间距/8 个设置入口/隐藏）通过。
+- 打包 spec 随版本号改名（`ClippyPet-v0.2.17.spec` / `ClippyPet-v0.2.17-dir.spec`）。
+
+### 下载
+Windows 用户下载 `ClippyPet-v0.2.17-windows.zip`（单文件 onefile，OTA 升级目标）或 `ClippyPet-v0.2.17-windows-dir.zip`（目录包，长期使用推荐），无需安装 Python。
+
 ## [v0.2.16] — 2026-12-22（高 DPI 下菜单与宠物大小平衡）
 
 ### 修复

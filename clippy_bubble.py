@@ -6,11 +6,9 @@ import base64
 import io
 import logging
 import os
-import time
 import tkinter as tk
-from collections import OrderedDict
 
-from PIL import Image, ImageDraw, ImageFilter, ImageFont, ImageOps, ImageTk
+from PIL import Image, ImageDraw, ImageFont, ImageOps
 
 logger = logging.getLogger("clippy_pet")
 
@@ -39,6 +37,27 @@ def _set_deps(diag, short_err, virtual_screen, accent, hotkey_actions,
     _h = {"conflict": conflict, "key_vk": key_vk}
 
 
+def _hide_dialog(win):
+    """隐藏并销毁对话框（被新气泡替换/免打扰/退出时）：
+    释放 grab、通知主程序清除 bubble 引用，但不触发取消回调
+    （避免关闭对话框后又弹回一级设置菜单）。"""
+    try:
+        win.grab_release()
+    except tk.TclError:
+        pass
+    cb = getattr(win, "_hide_cb", None)
+    if callable(cb):
+        win._hide_cb = None          # 防止重复通知
+        try:
+            cb()
+        except Exception:
+            pass
+    try:
+        win.destroy()
+    except tk.TclError:
+        pass
+
+
 class SpeechBubble(tk.Toplevel):
     """Clippy 风格白色气泡（与设置对话框同一渲染技术）：
     白底圆角矩形 + 黑边 + 三角尾巴正对 Clippy，标题/文本/按钮整张
@@ -59,8 +78,9 @@ class SpeechBubble(tk.Toplevel):
         self.configure(bg=self.BG)
         self._auto_job = None
 
-        f_text = _load_font(11)
-        f_title = _load_font(11)
+        # 布局测量统一用逻辑字体（不随 DPI 放大），渲染时才按 DPI 放大一次
+        f_text = _load_logic_font(11)
+        f_title = _load_logic_font(11)
 
         # ---- 测量排版 ----
         wrap_px = 220
@@ -236,7 +256,20 @@ def _punch_transparent(img, body_box, tri, radius=16, scale=1.0):
 
 
 def _wrap_text(text, font, max_px):
-    """按词/字符贪心换行，返回行列表（Pillow 文本自动换行替代）。"""
+    """按词/字符贪心换行；没有空格的中文长句与超长英文单词按字符硬折行。"""
+    def _hard_wrap(line):
+        parts, cur = [], ""
+        for ch in line:
+            trial = cur + ch
+            if font.getlength(trial) <= max_px or not cur:
+                cur = trial
+            else:
+                parts.append(cur)
+                cur = ch
+        if cur or not parts:
+            parts.append(cur)
+        return parts
+
     lines = []
     for para in str(text).split("\n"):
         words = para.split(" ")
@@ -249,10 +282,11 @@ def _wrap_text(text, font, max_px):
                 lines.append(cur)
                 cur = w
         lines.append(cur)
-    return lines
+    return [part for line in lines for part in _hard_wrap(line)]
 
 
-_FONT_CACHE = {}     # 字体缓存：同字号只加载一次（弹气泡复用）
+_FONT_CACHE = {}        # 渲染字体缓存（字号已乘 UI_SCALE）
+_LOGIC_FONT_CACHE = {}  # 逻辑字体缓存（不随 DPI，仅供排版测量）
 # 高 DPI 感知：气泡字体/坐标统一按系统 DPI 缩放（96 DPI = 1x）
 UI_SCALE = 1.0
 
@@ -289,22 +323,33 @@ def _menu_font(size=10, bold=False):
     return ("Microsoft YaHei UI", px, "bold") if bold else (
         "Microsoft YaHei UI", px)
 
-def _load_font(size):
-    """加载系统中文/英文字体，失败回退默认字体。结果按字号缓存。"""
-    size = max(8, int(round(size * UI_SCALE)))
-    if size in _FONT_CACHE:
-        return _FONT_CACHE[size]
+def _font_at_px(px, cache):
+    """按像素字号加载系统中文/英文字体（带缓存），失败回退默认字体。"""
+    if px in cache:
+        return cache[px]
     for path in ("C:/Windows/Fonts/msyh.ttc", "C:/Windows/Fonts/msyhbd.ttc",
                  "C:/Windows/Fonts/simhei.ttf", "C:/Windows/Fonts/simsun.ttc"):
         if os.path.exists(path):
             try:
-                font = ImageFont.truetype(path, size)
-                _FONT_CACHE[size] = font
+                font = ImageFont.truetype(path, px)
+                cache[px] = font
                 return font
             except OSError:
                 continue
-    _FONT_CACHE[size] = ImageFont.load_default()
-    return _FONT_CACHE[size]
+    cache[px] = ImageFont.load_default()
+    return cache[px]
+
+
+def _load_font(size):
+    """渲染用字体：字号按 UI_SCALE 放大（Pillow 绘制用）。"""
+    return _font_at_px(max(8, int(round(size * UI_SCALE))), _FONT_CACHE)
+
+
+def _load_logic_font(size):
+    """排版测量用字体：不乘 UI_SCALE，返回逻辑字号。
+    布局尺寸统一用逻辑单位计算，渲染时由 _ScaledDraw 与 _load_font 放大一次，
+    避免「测量已放大、坐标又放大」导致文字/按钮错位。"""
+    return _font_at_px(max(8, int(round(size))), _LOGIC_FONT_CACHE)
 
 
 def _draw_button(d, x1, y1, x2, y2, text, font):
@@ -312,10 +357,13 @@ def _draw_button(d, x1, y1, x2, y2, text, font):
     d.rounded_rectangle([x1, y1, x2, y2], radius=5,
                         fill=(235, 235, 235), outline=(90, 90, 90), width=1)
     d.line([(x1 + 3, y1 + 1), (x2 - 3, y1 + 1)], fill=(255, 255, 255))
+    # 字体是已缩放的物理字号，bbox 也是物理像素；_ScaledDraw 会再乘 s，
+    # 因此这里把 bbox 换算回逻辑单位，文字才能真正居中于按钮。
+    s = getattr(d, "s", 1.0) or 1.0
     bbox = d.textbbox((0, 0), text, font=font)
-    tw, th = bbox[2] - bbox[0], bbox[3] - bbox[1]
-    d.text(((x1 + x2) / 2 - tw / 2 - bbox[0],
-            (y1 + y2) / 2 - th / 2 - bbox[1]),
+    tw, th = (bbox[2] - bbox[0]) / s, (bbox[3] - bbox[1]) / s
+    d.text(((x1 + x2) / 2 - tw / 2 - bbox[0] / s,
+            (y1 + y2) / 2 - th / 2 - bbox[1] / s),
            text, font=font, fill=(16, 16, 16))
 
 
@@ -396,6 +444,8 @@ def render_speech_png(w, h, body_w, body_h, title, lines, buttons,
     f_title = _load_font(11)
     f_text = _load_font(11)
     f_btn = _load_font(11)
+    f_title_m = _load_logic_font(11)
+    f_text_m = _load_logic_font(11)
 
     ox = TAIL_LEN if tail_edge == "left" else 0
     oy = TAIL_LEN if tail_edge == "top" else 0
@@ -425,7 +475,7 @@ def render_speech_png(w, h, body_w, body_h, title, lines, buttons,
     d.text((18 + ox, 14 + oy), title, font=f_title,
            fill=accent if accent else (64, 64, 64))
     if accent:
-        _tw = f_title.getlength(title)
+        _tw = f_title_m.getlength(title)
         d.line([(18 + ox, 31 + oy), (18 + ox + _tw, 31 + oy)],
                fill=accent, width=2)
     cx0 = body_w - 22 + ox
@@ -434,7 +484,7 @@ def render_speech_png(w, h, body_w, body_h, title, lines, buttons,
     d.line([(cx0 + 10, cy0), (cx0, cy0 + 10)], fill=(128, 128, 128), width=1)
     # 正文（多行）
     y = 34 + oy
-    line_h = max(16, f_text.getbbox("中")[3] + 5)
+    line_h = max(16, f_text_m.getbbox("中")[3] + 5)
     for ln in lines:
         d.text((18 + ox, y), ln, font=f_text, fill=(26, 26, 26))
         y += line_h
@@ -482,27 +532,38 @@ def plan_tail_bubble(cx, cy, cw, ch, body_w, body_h, vx=None, vy=None,
                      sw=None, sh=None):
     """通用「带尾巴气泡」摆放：气泡紧贴宠物对应边，尾巴尖正对宠物中心。
     返回 (bx, by, w2, h2, edge, tail_pos, ox, oy)；edge 是尾巴所在边
-    （bottom 表示气泡在宠物上方），ox/oy 为尾巴占位偏移。"""
+    （bottom 表示气泡在宠物上方），ox/oy 为尾巴占位偏移。
+    body_w/body_h/w2/h2/tail_pos 为逻辑单位（渲染时乘 UI_SCALE），而宠物与
+    屏幕坐标是物理像素；方位判定与夹紧必须用物理尺寸，否则高 DPI 下窗口
+    比规划的大，会压住宠物或越界。"""
     if vx is None:
         vx, vy, sw, sh = _virtual_screen()
+    s = UI_SCALE
+    tail_px = int(round(TAIL_LEN * s))
+    bw_px = int(round(body_w * s))
+    bh_px = int(round(body_h * s))
     side, bx, by = _pick_side(
         cx, cy, cw, ch, sw, sh,
-        body_w + TAIL_LEN, body_h + TAIL_LEN, vx, vy)
+        bw_px + tail_px, bh_px + tail_px, vx, vy)
     if side == "top":
         edge, ox, oy, w2, h2 = "bottom", 0, 0, body_w, body_h + TAIL_LEN
+        win_w, win_h = bw_px, bh_px + tail_px
     elif side == "bottom":
         edge, ox, oy, w2, h2 = "top", 0, TAIL_LEN, body_w, body_h + TAIL_LEN
+        win_w, win_h = bw_px, bh_px + tail_px
     elif side == "left":
         edge, ox, oy, w2, h2 = "right", 0, 0, body_w + TAIL_LEN, body_h
+        win_w, win_h = bw_px + tail_px, bh_px
     else:
         edge, ox, oy, w2, h2 = "left", TAIL_LEN, 0, body_w + TAIL_LEN, body_h
-    bx = max(vx + 4, min(bx, vx + sw - w2 - 4))
-    by = max(vy + 4, min(by, vy + sh - h2 - 4))
+        win_w, win_h = bw_px + tail_px, bh_px
+    bx = max(vx + 4, min(bx, vx + sw - win_w - 4))
+    by = max(vy + 4, min(by, vy + sh - win_h - 4))
     if edge in ("bottom", "top"):
-        tp = cx + cw // 2 - bx
+        tp = (cx + cw // 2 - bx) / s
         tp = max(30, min(tp, w2 - 30))
     else:
-        tp = cy + ch // 2 - by
+        tp = (cy + ch // 2 - by) / s
         tp = max(30, min(tp, h2 - 30))
     return bx, by, w2, h2, edge, tp, ox, oy
 
@@ -569,6 +630,8 @@ def render_menu_png(w, h, body_w, body_h, title, sections, close_label,
     f_head = _load_font(10)
     f_item = _load_font(11)
     f_btn = _load_font(11)
+    f_title_m = _load_logic_font(12)
+    s = getattr(d, "s", 1.0) or 1.0
     ox = TAIL_LEN if tail_edge == "left" else 0
     oy = TAIL_LEN if tail_edge == "top" else 0
     tp = tail_pos
@@ -591,7 +654,7 @@ def render_menu_png(w, h, body_w, body_h, title, sections, close_label,
     title_color = accent if accent else (64, 64, 64)
     d.text((18 + ox, 13 + oy), title, font=f_title, fill=title_color)
     if accent:
-        tw = f_title.getlength(title)
+        tw = f_title_m.getlength(title)
         d.line([(18 + ox, 30 + oy), (18 + ox + tw, 30 + oy)],
                fill=accent, width=2)
     cx0 = body_w - 22 + ox
@@ -610,8 +673,9 @@ def render_menu_png(w, h, body_w, body_h, title, sections, close_label,
                                 width=1)
             d.line([(x1 + 3, y1 + 1), (x2 - 3, y1 + 1)], fill=(255, 255, 255))
             bb = d.textbbox((0, 0), text, font=f_item)
-            th = bb[3] - bb[1]
-            d.text((x1 + 10, (y1 + y2) / 2 - th / 2 - bb[1]), text,
+            # bbox 为物理像素，换算回逻辑坐标后再交给 _ScaledDraw 缩放
+            th = (bb[3] - bb[1]) / s
+            d.text((x1 + 10, (y1 + y2) / 2 - th / 2 - bb[1] / s), text,
                    font=f_item, fill=BLACK)
         elif kind == "close":
             y1 = y + oy
@@ -640,7 +704,7 @@ class BubbleMenu(tk.Toplevel):
         except tk.TclError:
             pass
         self.configure(bg=self.BG)
-        f_text = _load_font(11)
+        f_text = _load_logic_font(11)   # 逻辑字体测量，避免高 DPI 下宽度重复放大
         texts = [title, close_label or "Close"]
         for header, items in sections:
             if header:
@@ -751,7 +815,7 @@ def render_input_png(w, h, body_w, body_h, title, label, ok_text, cancel_text,
     title_color = accent if accent else (64, 64, 64)
     d.text((18 + ox, 13 + oy), title, font=f_title, fill=title_color)
     if accent:
-        tw = f_title.getlength(title)
+        tw = _load_logic_font(12).getlength(title)
         d.line([(18 + ox, 30 + oy), (18 + ox + tw, 30 + oy)],
                fill=accent, width=2)
     cx0 = body_w - 28 + ox
@@ -814,7 +878,7 @@ class BubbleInput(tk.Toplevel):
         cv.create_window(int((22 + ox) * UI_SCALE),
                          int((66 + oy) * UI_SCALE), anchor="nw",
                          width=int((body_w - 44) * UI_SCALE),
-                         height=24, window=ent)
+                         height=int(round(24 * UI_SCALE)), window=ent)
         self._ent = ent
         x0 = body_w // 2 - 76 + ox
         by0 = body_h - 36 + oy
@@ -831,7 +895,7 @@ class BubbleInput(tk.Toplevel):
         cv.bind("<Motion>", self._on_motion)
         self.geometry(f"+{bx}+{by}")
         self.bind("<Return>", lambda _e: self._ok())
-        self.bind("<Escape>", lambda _e: self.destroy())
+        self.bind("<Escape>", lambda _e: self._cancel())
         self.grab_set()
         self.focus_force()
         ent.focus_set()
@@ -853,6 +917,9 @@ class BubbleInput(tk.Toplevel):
                 or self._in_rect(e.x, e.y, self._hit_cancel)
                 or self._in_rect(e.x, e.y, self._hit_close))
         self._cv.config(cursor="hand2" if over else "")
+
+    def hide(self):
+        _hide_dialog(self)
 
     def _ok(self):
         val = self.var.get().strip()
@@ -927,7 +994,7 @@ def render_hotkeys_png(w, h, body_w, body_h, title, actions, labels,
     color = accent if accent else (64, 64, 64)
     d.text((18 + ox, 13 + oy), title, font=f_title, fill=color)
     if accent:
-        tw = f_title.getlength(title)
+        tw = _load_logic_font(12).getlength(title)
         d.line([(18 + ox, 30 + oy), (18 + ox + tw, 30 + oy)],
                fill=accent, width=2)
     cx0 = body_w - 28 + ox
@@ -1103,6 +1170,10 @@ class BubbleHotkeys(tk.Toplevel):
             self._in(e.x, e.y, self._close_rect)
         self._cv.config(cursor="hand2" if over else "")
 
+    def hide(self):
+        self._capturing = None
+        _hide_dialog(self)
+
     def _close(self):
         try:
             self.destroy()
@@ -1142,7 +1213,7 @@ class SettingsDialog(tk.Toplevel):
         cw = self.master.winfo_width() or 248
         ch = self.master.winfo_height() or 186
         bx, by, W, H, edge, tail_pos, ox, oy = plan_tail_bubble(
-            cx, cy, cw, ch, 300, 196, vx, vy, sw, sh)
+            cx, cy, cw, ch, 300, 152, vx, vy, sw, sh)
         self._tail_edge = edge
         self._tail_pos = tail_pos
         self._ox = ox
@@ -1216,6 +1287,9 @@ class SettingsDialog(tk.Toplevel):
         else:
             self._cv.config(cursor="")
 
+    def hide(self):
+        _hide_dialog(self)
+
     def _ok(self):
         try:
             work = int(self.work_var.get())
@@ -1247,6 +1321,3 @@ class SettingsDialog(tk.Toplevel):
             self._hide_cb()
         if cb:
             cb()
-
-
-

@@ -13,6 +13,7 @@ import random
 import queue
 import re
 import shutil
+import stat
 import subprocess
 import sys
 import logging
@@ -41,6 +42,7 @@ import clippy_bubble as _bubble
 from clippy_bubble import (
     SpeechBubble, TAIL_LEN, MAGENTA, _ScaledDraw, _tl, _punch_transparent,
     _wrap_text, UI_SCALE, _set_ui_scale, _menu_font, _load_font,
+    _load_logic_font,
     _draw_button, render_bubble_png, render_speech_png, plan_tail_bubble,
     _pick_side,
     plan_bubble_placement, _menu_layout, render_menu_png, BubbleMenu,
@@ -50,15 +52,14 @@ from clippy_bubble import (
 __all__ = [
     "SpeechBubble", "TAIL_LEN", "MAGENTA", "_ScaledDraw", "_tl",
     "_punch_transparent", "_wrap_text", "UI_SCALE", "_set_ui_scale",
-    "_menu_font", "_load_font", "_draw_button", "render_bubble_png",
+    "_menu_font", "_load_font", "_load_logic_font", "_draw_button",
+    "render_bubble_png",
     "render_speech_png", "plan_tail_bubble", "_pick_side",
     "plan_bubble_placement", "_menu_layout", "render_menu_png", "BubbleMenu",
     "render_input_png", "BubbleInput", "render_hotkeys_png", "BubbleHotkeys",
     "_hotkey_layout", "_FONT_CACHE", "SettingsDialog",
-    "base64", "io",
+    "_parse_version", "_notes_excerpt", "urllib",
 ]
-
-__all__ = ["_parse_version", "_notes_excerpt", "urllib"]
 
 # ---------------- 配置 ----------------
 BASE = os.path.dirname(os.path.abspath(__file__))
@@ -146,7 +147,7 @@ DEFAULT_SETTINGS_FILE = os.path.join(USER_DATA_DIR, "settings.json")
 LEGACY_SETTINGS_FILE = DEFAULT_SETTINGS_FILE
 
 # ---------------- OTA 更新（GitHub Releases） ----------------
-APP_VERSION = "0.2.16"
+APP_VERSION = "0.2.17"
 clippy_ota.USER_AGENT = "ClippyPet/%s" % APP_VERSION
 GITHUB_REPO = "likanchen/clippy-pet-desktop"
 GITHUB_API_LATEST = "https://api.github.com/repos/%s/releases/latest" % GITHUB_REPO
@@ -671,6 +672,15 @@ def _install_skin_zip(zip_path, sid, expected=None):
     real = os.path.join(root, sid)
     shutil.rmtree(tmp, ignore_errors=True)
     with zipfile.ZipFile(zip_path) as z:
+        # 防 Zip Slip：拒绝绝对路径、.. 穿越与符号链接条目
+        root_real = os.path.realpath(tmp)
+        for info in z.infolist():
+            target = os.path.realpath(os.path.join(tmp, info.filename))
+            if target != root_real and not target.startswith(
+                    root_real + os.sep):
+                raise RuntimeError("unsafe zip entry: %s" % info.filename)
+            if stat.S_ISLNK(info.external_attr >> 16):
+                raise RuntimeError("unsafe zip symlink: %s" % info.filename)
         z.extractall(tmp)
     inner = os.path.join(tmp, sid)
     if not os.path.isfile(os.path.join(inner, "animations.json")):
@@ -715,7 +725,9 @@ def _remove_green_fringe(im):
     """去掉绿幕素材（rover）残留的绿色像素：这类帧的透明像素 RGB 是
     (0,224,0)，部分边缘像素被误标为不透明且带淡绿（如 (192,220,192)），
     缩放/二值化后会表现为「绿边」。只处理「绿色明显主导」的不透明像素
-    （rover 是黄褐色的狗，不含绿色本体；洋红/青色幕皮肤不受影响）。
+    （rover 是黄褐色的狗，不含绿色本体）。
+    注意：只应对绿幕素材调用（见 _is_green_screen）；peedy 等绿色角色
+    如果无条件过滤会丢掉主体。
     """
     try:
         px = im.load()
@@ -730,6 +742,28 @@ def _remove_green_fringe(im):
         return im if changed else im
     except Exception:
         return im
+
+
+def _is_green_screen(im):
+    """判断帧素材的透明色键是否为绿色（green screen）。
+    仅绿幕素材（rover）需要清绿边；peedy 是青色幕、绿鹦鹉本体不能被清。"""
+    try:
+        px = im.load()
+        w, h = im.size
+        green = other = 0
+        step = max(1, min(w, h) // 64)
+        for y in range(0, h, step):
+            for x in range(0, w, step):
+                r, g, b, a = px[x, y]
+                if a != 0:
+                    continue
+                if g > r + 40 and g > b + 40:
+                    green += 1
+                elif r > g + 40 or b > g + 40:
+                    other += 1
+        return green > 0 and green > other
+    except Exception:
+        return False
 
 
 def _tray_icon_with_badge(image, show=True):
@@ -1125,7 +1159,6 @@ TR = {
         "ota_mirror_bad": "镜像前缀须以 http:// 或 https:// 开头。",
         "ota_mirror_set": "镜像设置已保存：{v}\n（下次下载生效）",
         "btn_ok": "确定",
-        "btn_cancel": "取消",
         "wake_msg": "我在呢~",
         "skin_title": "下载皮肤",
         "skin_need_dl": "皮肤 {n} 未内置于单文件包。\n下载后立即使用？（约几 MB）",
@@ -1186,6 +1219,7 @@ TR = {
         "menu_clickthrough_off": "关闭点击穿透模式",
         "clickthrough_hint": "已开启点击穿透。\n宠物不再接收点击，可在托盘图标右键菜单关闭。",
         "clickthrough_off_msg": "已关闭点击穿透",
+        "clickthrough_fail": "点击穿透切换失败（未改动当前状态）",
         "menu_clickthrough": "点击穿透模式",
         "mirror_label": "镜像前缀（留空则清除）",
     },
@@ -1322,7 +1356,6 @@ TR = {
         "ota_mirror_bad": "Mirror prefix must start with http:// or https://.",
         "ota_mirror_set": "Mirror saved: {v}\n(applies to the next download)",
         "btn_ok": "OK",
-        "btn_cancel": "Cancel",
         "wake_msg": "Still here~",
         "skin_title": "Download skin",
         "skin_need_dl": "Skin {n} is not bundled in the single-file build.\nDownload and use it now? (a few MB)",
@@ -1383,6 +1416,7 @@ TR = {
         "menu_clickthrough_off": "Disable click-through",
         "clickthrough_hint": "Click-through enabled.\nThe pet no longer receives clicks; disable it from the tray icon menu.",
         "clickthrough_off_msg": "Click-through disabled",
+        "clickthrough_fail": "Could not toggle click-through (state unchanged)",
         "menu_clickthrough": "Click-through mode",
         "mirror_label": "Mirror prefix (empty to clear)",
     },
@@ -1628,6 +1662,7 @@ class ClippyPet:
         self._hk_event_mode = False    # 快捷键事件驱动（RegisterHotKey）模式
         self._hk_queue = None
         self._hk_tid = None
+        self._hk_hwnd = None
         self._hk_ids = {}
 
         # 提醒增强：安静时段 / 稍后提醒间隔 / 临时暂停（暂停仅本次会话有效）
@@ -1663,6 +1698,7 @@ class ClippyPet:
         self._after_anim = None
         self._thumb_cache = {}     # 换肤菜单缩略图缓存（只生成一次）
         self._last_drawn = None    # 最近绘制到 Canvas 的帧 key（防重复重绘）
+        self._cur_img = None       # 当前显示帧的引用（一次性动画不缓存也要保活）
 
         # 番茄钟
         self.pomo_work_min = self._s.get("pomo_work_min", POMO_WORK_MIN)
@@ -1795,10 +1831,12 @@ class ClippyPet:
 
     def _toggle_autostart(self):
         """开机自启动开关：写/删 HKCU 注册表 Run 项（用户级，免管理员）。"""
-        self.autostart_on = self.auto_var.get()
+        desired = bool(self.auto_var.get())
         try:
-            _set_autostart(self.autostart_on)
+            _set_autostart(desired)
+            self.autostart_on = desired
         except Exception as e:
+            self.auto_var.set(self.autostart_on)   # 失败回滚勾选状态
             self.say("%s: %s" % (self.tr("menu_auto"), e), auto_hide_ms=4000)
 
     # ---------- 全局快捷键动画 ----------
@@ -1812,12 +1850,19 @@ class ClippyPet:
             self._hk_event_mode = False
             try:
                 import ctypes
-                tid = getattr(self, "_hk_tid", None)
-                if tid:
-                    ctypes.windll.user32.PostThreadMessageW(tid, 0x0012, 0, 0)
+                user32 = ctypes.windll.user32
+                hwnd = getattr(self, "_hk_hwnd", None)
+                if hwnd:
+                    # WM_CLOSE → DefWindowProc 销毁窗口 → WM_DESTROY → 退出消息循环
+                    user32.PostMessageW(hwnd, 0x0010, 0, 0)
+                else:
+                    tid = getattr(self, "_hk_tid", None)
+                    if tid:
+                        user32.PostThreadMessageW(tid, 0x0012, 0, 0)
             except Exception:
                 pass
             self._hk_tid = None
+            self._hk_hwnd = None
             self._hk_ids = {}
             self._hk_queue = None
 
@@ -1961,13 +2006,14 @@ class ClippyPet:
             cls.lpfnWndProc = self._hk_proc
             cls.hInstance = user32.GetModuleHandleW(None)
             cls.lpszClassName = "ClippyPetHotkeyWin"
-            if not user32.RegisterClassExW(ctypes.byref(cls)):
-                return False
+            # 类可能已注册（切换热键/重新启用时）：忽略结果，以 CreateWindowExW 为准
+            user32.RegisterClassExW(ctypes.byref(cls))
             hwnd = user32.CreateWindowExW(0, cls.lpszClassName, None, 0,
                                           0, 0, 0, 0, ctypes.c_void_p(-3),
                                           None, cls.hInstance, None)
             if not hwnd:
                 return False
+            self._hk_hwnd = hwnd
             self._hk_ids = {}
             self._hk_queue = queue.Queue()
             ready = threading.Event()
@@ -2002,6 +2048,7 @@ class ClippyPet:
             ready.wait(3.0)
             if not ok["v"]:
                 user32.DestroyWindow(hwnd)
+                self._hk_hwnd = None
                 return False
             self._hk_tid = user32.GetWindowThreadProcessId(hwnd, None)
             _diag("HOTKEY-EVENT-START ids=%s" % sorted(self._hk_ids.values()))
@@ -2082,8 +2129,7 @@ class ClippyPet:
         except Exception:
             logger.exception("hotkey bubble failed")
             return
-        self._bubble_prio = 30
-        self.bubble = dlg
+        self._track_bubble(dlg, from_menu)
 
     # ---------- 全屏免打扰 ----------
     def _toggle_dnd(self):
@@ -2104,41 +2150,59 @@ class ClippyPet:
         self._save_settings()
 
     def _check_fullscreen(self):
-        if self.dnd_on:
-            if self._is_fullscreen():
-                if not self._dnd_active:
-                    self._dnd_active = True
-                    self._pause_animation()
-                    if self.bubble is not None:
-                        self.bubble.hide()
-                    try:
-                        # 全屏免打扰优先于「显示在最前」：
-                        # 检测到全屏时先取消置顶再隐藏，避免置顶
-                        # 窗口残留覆盖在全屏应用之上。
-                        self.root.wm_attributes("-topmost", False)
-                    except tk.TclError:
-                        pass
-                    try:
-                        self.root.withdraw()
-                    except tk.TclError:
-                        pass
+        old = getattr(self, "_dnd_job", None)
+        if old:
+            try:
+                self.root.after_cancel(old)
+            except Exception:
+                pass
+            self._dnd_job = None
+        try:
+            if self.dnd_on:
+                if self._is_fullscreen():
+                    if not self._dnd_active:
+                        self._dnd_active = True
+                        self._pause_animation()
+                        if self.bubble is not None:
+                            try:
+                                self.bubble.hide()
+                            except Exception:
+                                logger.exception("hide bubble on dnd failed")
+                                self.bubble = None
+                        try:
+                            # 全屏免打扰优先于「显示在最前」：
+                            # 检测到全屏时先取消置顶再隐藏，避免置顶
+                            # 窗口残留覆盖在全屏应用之上。
+                            self.root.wm_attributes("-topmost", False)
+                        except tk.TclError:
+                            pass
+                        try:
+                            self.root.withdraw()
+                        except tk.TclError:
+                            pass
+                else:
+                    self._dnd_restore()
             else:
                 self._dnd_restore()
-            self._dnd_job = self.root.after(3000, self._check_fullscreen)
-        else:
-            self._dnd_restore()
+        except Exception:
+            logger.exception("fullscreen check failed")
+        finally:
+            # 检测抛错也要续排，否则全屏免打扰链会永久中断
+            if self.dnd_on and not getattr(self, "_quitting", False):
+                self._dnd_job = self.root.after(3000, self._check_fullscreen)
 
     def _dnd_restore(self):
         if self._dnd_active:
             self._dnd_active = False
-            try:
-                self.root.deiconify()
-            except tk.TclError:
-                return
-            # deiconify 是异步重映射：立即设置 -topmost 可能被映射过程
-            # 覆盖且此后不再重设（_dnd_active 已 False），导致置顶永久
-            # 丢失。延迟到重映射完成后重设窗口属性。
-            self.root.after(50, self._dnd_apply_attrs)
+            if not getattr(self, "_tray_hidden", False):
+                try:
+                    self.root.deiconify()
+                except tk.TclError:
+                    return
+                # deiconify 是异步重映射：立即设置 -topmost 可能被映射过程
+                # 覆盖且此后不再重设（_dnd_active 已 False），导致置顶永久
+                # 丢失。延迟到重映射完成后重设窗口属性。
+                self.root.after(50, self._dnd_apply_attrs)
             if not self._quitting:
                 if self._seq is not None:
                     self._step()
@@ -2388,8 +2452,10 @@ class ClippyPet:
         2) 对 alpha 轻高斯模糊以柔化硬边台阶、减少单像素锯齿/断点；
         3) 用较低阈值二值化 alpha（色键窗口只支持 1-bit 透明）。
         """
-        im = _remove_green_fringe(im)
-        if self.zoom != 1:
+        if _is_green_screen(im):
+            im = _remove_green_fringe(im)
+        # 目标帧尺寸 = 用户缩放档位 × 系统 DPI：zoom==1 但高 DPI 时也要放大
+        if im.size != self.size:
             im = im.convert("RGBa").resize(self.size, Image.LANCZOS)
             im = im.convert("RGBA")
         alpha = im.getchannel("A")
@@ -2612,10 +2678,13 @@ class ClippyPet:
         key = f["f"]
         if key != self._last_drawn:
             if key:
-                self.canvas.itemconfig(self._img_item,
-                                       image=self._photo(
-                                           key, cache=not self._full_anim))
+                # cache=False 的一次性动画帧不在 LRU 里，必须自己保活，
+                # 否则 PhotoImage 被 GC 后 Tk 图像被删除，画布显示空白
+                img = self._photo(key, cache=not self._full_anim)
+                self._cur_img = img
+                self.canvas.itemconfig(self._img_item, image=img)
             else:
+                self._cur_img = self._blank_img
                 self.canvas.itemconfig(self._img_item,
                                        image=self._blank_img)
             self._last_drawn = key
@@ -2854,6 +2923,8 @@ class ClippyPet:
                 self.pomo_count += 1
                 self._alert("happy")
                 self._start_break_phase()
+                return          # 休息阶段的 tick 已由 _start_break_phase 排好，
+                                # 否则外层还会再排一个定时器造成双重计时
             else:
                 self._alert("artsy")
                 if not self._dnd_active:
@@ -3510,18 +3581,26 @@ class ClippyPet:
                 self._on_wake()
         except queue.Empty:
             pass
-        self.root.after(800, self._wake_pump)
+        except Exception:
+            logger.exception("wake pump failed")
+        finally:
+            if not self._quitting:
+                self.root.after(800, self._wake_pump)
 
     def _on_wake(self):
         _diag("WAKE signal received")
+        self._tray_hidden = False
+        if self._dnd_active:
+            return                    # 全屏免打扰中不抢焦点，退出全屏后再显示
         try:
             self.root.deiconify()
             self.root.lift()
+            if self.pin_on:
+                self.root.wm_attributes("-topmost", True)
         except Exception:
             pass
-        if not self._dnd_active:
-            self.say(self.tr("wake_msg"), auto_hide_ms=4000)
-            self.play(self._a("wave"), on_done=self._idle_next)
+        self.say(self.tr("wake_msg"), auto_hide_ms=4000)
+        self.play(self._a("wave"), on_done=self._idle_next)
 
     # ---------- 托盘图标（pystray，可选） / 设置中心 ----------
     def _tray_init(self):
@@ -3584,27 +3663,32 @@ class ClippyPet:
 
     def _set_clickthrough(self, on):
         """统一的穿透开关（右键菜单与托盘共用）。"""
-        self._clickthrough_on = bool(on)
+        desired = bool(on)
         try:
             hwnd = int(self.root.wm_frame(), 0)
         except Exception:
             hwnd = 0
-        ok = set_clickthrough(hwnd, self._clickthrough_on) if hwnd else False
+        ok = set_clickthrough(hwnd, desired) if hwnd else False
+        if not ok:
+            # 切换失败：保留原状态，把勾选状态同步回真实值并提示
+            if hasattr(self, "clickthrough_var"):
+                self.clickthrough_var.set(self._clickthrough_on)
+            self.say(self.tr("clickthrough_fail"), auto_hide_ms=4000)
+            return
+        self._clickthrough_on = desired
         if hasattr(self, "clickthrough_var"):
-            self.clickthrough_var.set(self._clickthrough_on)
-        if ok and self._clickthrough_on:
+            self.clickthrough_var.set(desired)
+        if desired:
             # 开启后宠物不再接收点击，明确告知用户可在托盘关闭
             self.say(self.tr("clickthrough_hint"), auto_hide_ms=6000)
         else:
-            self.say(self.tr("clickthrough_off_msg"
-                             if ok else "clickthrough_on_msg"),
-                     auto_hide_ms=3000)
+            self.say(self.tr("clickthrough_off_msg"), auto_hide_ms=3000)
 
     def _tray_pump(self):
         if self._quitting:
             return
-        self._recheck_display()
         try:
+            self._recheck_display()
             while True:
                 action = self._tray_q.get_nowait()
                 if action == "toggle":
@@ -3617,15 +3701,21 @@ class ClippyPet:
                     self.quit()
         except queue.Empty:
             pass
-        self.root.after(600, self._tray_pump)
+        except Exception:
+            logger.exception("tray pump failed")
+        finally:
+            if not self._quitting:
+                self.root.after(600, self._tray_pump)
 
     def _tray_toggle_pet(self):
         try:
             if getattr(self, "_tray_hidden", False):
                 self._tray_hidden = False
-                self.root.deiconify()
-                if self.pin_on:
-                    self.root.wm_attributes("-topmost", True)
+                if not getattr(self, "_dnd_active", False):
+                    self.root.deiconify()
+                    if self.pin_on:
+                        self.root.wm_attributes("-topmost", True)
+                    self.root.after(150, self._drain_bubbles)
             else:
                 self._tray_hidden = True
                 if self.bubble is not None:
@@ -3633,6 +3723,7 @@ class ClippyPet:
                         self.bubble.hide()
                     except Exception:
                         pass
+                    self.bubble = None
                 self.root.withdraw()
         except tk.TclError:
             pass
@@ -3641,6 +3732,15 @@ class ClippyPet:
         """把设置对话框纳入气泡体系：统一优先级、跟随拖动、DND 隐藏与关闭回菜单。"""
         if dlg is None:
             return
+        # 若已有气泡/设置窗口，先收起，避免旧窗口残留成孤儿
+        if self.bubble is not None and self.bubble is not dlg:
+            self._say_swapping = True
+            try:
+                self.bubble.hide()
+            except Exception:
+                pass
+            finally:
+                self._say_swapping = False
         self._bubble_prio = 30
         self.bubble = dlg
         try:
