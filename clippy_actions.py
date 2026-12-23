@@ -11,7 +11,7 @@ import re
 import subprocess
 import webbrowser
 
-from clippy_bubble import BubbleHotkeys, _hotkey_conflict
+from clippy_bubble import BubbleActionHotkeys, _hotkey_conflict
 
 logger = logging.getLogger("clippy_pet")
 
@@ -20,6 +20,16 @@ ACTION_HOTKEY_ACTIONS = ("pomo_toggle", "mute_toggle", "dnd_toggle",
                          "open_app", "run_script")
 ACTION_TARGET_ACTIONS = ("open_url", "open_app", "run_script")
 ACTION_SCRIPT_EXTS = (".bat", ".cmd", ".ps1")
+ACTION_LABEL_KEYS = {
+    "pomo_toggle": "acthot_pomo",
+    "mute_toggle": "acthot_mute",
+    "dnd_toggle": "acthot_dnd",
+    "screenshot": "acthot_screenshot",
+    "lock_screen": "acthot_lock",
+    "open_url": "acthot_url",
+    "open_app": "acthot_app",
+    "run_script": "acthot_script",
+}
 
 
 def validate_action_target(action, target):
@@ -56,7 +66,7 @@ class ActionHotkeyMixin:
     """动作热键配置/执行（依赖 ClippyPet 的 root/tr/say/保存/菜单重建）。"""
 
     def _action_label(self, action):
-        return self.tr("acthot_" + action)
+        return self.tr(ACTION_LABEL_KEYS.get(action, "acthot_" + action))
 
     def _target_prompt_title(self, action):
         return self.tr({
@@ -82,24 +92,26 @@ class ActionHotkeyMixin:
             on_ok)
         self._track_bubble(dlg)
 
-    def _set_action_target(self, action, value):
+    def _set_action_target(self, action, value, quiet=False):
         value = str(value or "").strip()
         ok, err_key = validate_action_target(action, value)
         if not ok:
-            self.say(self.tr("acthot_target_bad", err=self.tr(err_key)),
-                     auto_hide_ms=5000)
+            if not quiet:
+                self.say(self.tr("acthot_target_bad", err=self.tr(err_key)),
+                         auto_hide_ms=5000)
             return False
         targets = dict(getattr(self, "action_targets", {}) or {})
         targets[action] = value
         self.action_targets = targets
         self._save_settings()
         self._build_menu()
-        self.say(self.tr("acthot_target_set",
-                         n=self._action_label(action),
-                         v=os.path.basename(value) if action != "open_url"
-                         else value), auto_hide_ms=4000)
-        if action == "run_script":
-            self.say(self.tr("acthot_target_warn"), auto_hide_ms=7000)
+        if not quiet:
+            self.say(self.tr("acthot_target_set",
+                             n=self._action_label(action),
+                             v=os.path.basename(value) if action != "open_url"
+                             else value), auto_hide_ms=4000)
+            if action == "run_script":
+                self.say(self.tr("acthot_target_warn"), auto_hide_ms=7000)
         return True
 
     def _toggle_action_hotkeys(self):
@@ -119,9 +131,11 @@ class ActionHotkeyMixin:
         else:
             self.say(self.tr("acthot_off_msg"), auto_hide_ms=3000)
 
-    def _action_hotkey_settings(self, from_menu=False):
-        """动作热键组合配置气泡（复用 BubbleHotkeys，独立映射）。"""
-        holder = {"dlg": None}
+    def _action_hotkey_settings(self, from_menu=False, status="",
+                                status_error=True):
+        """动作热键设置气泡：8 个动作 + 目标动作的当前目标与「目标…」按钮。"""
+        holder = {"dlg": None, "status": status,
+                  "status_error": status_error}
 
         def apply_hotkeys():
             self._save_settings()
@@ -132,7 +146,7 @@ class ActionHotkeyMixin:
             other = _hotkey_conflict(self.action_hotkey_map, action, mods, key)
             if other:
                 msg = self.tr("hotkey_conflict",
-                              n=self.tr("acthot_" + other))
+                              n=self._action_label(other))
                 dlg = holder["dlg"]
                 if dlg is not None:
                     dlg._set_status(msg)
@@ -153,8 +167,51 @@ class ActionHotkeyMixin:
             return True
 
         def reset_defaults():
-            self.action_hotkey_map = {}
+            # 原地清空：BubbleActionHotkeys 持有同一个映射对象
+            self.action_hotkey_map.clear()
             apply_hotkeys()
+
+        def on_target(action):
+            if holder["dlg"] is not None:
+                holder["dlg"].hide()
+            current = str((getattr(self, "action_targets", {}) or {})
+                          .get(action, ""))
+            label_key = {
+                "open_url": "acthot_url_label",
+                "open_app": "acthot_app_label",
+                "run_script": "acthot_script_label",
+            }.get(action, "acthot_url_label")
+
+            def submit(value):
+                value = str(value or "").strip()
+                ok, err_key = validate_action_target(action, value)
+                if not ok:
+                    holder["status"] = self.tr("acthot_target_bad",
+                                               err=self.tr(err_key))
+                    holder["status_error"] = True
+                else:
+                    self._set_action_target(action, value, quiet=True)
+                    if action == "run_script":
+                        holder["status"] = self.tr("acthot_target_warn")
+                        holder["status_error"] = True
+                    else:
+                        holder["status"] = self.tr(
+                            "acthot_target_set",
+                            n=self._action_label(action),
+                            v=os.path.basename(value)
+                            if action != "open_url" else value)
+                        holder["status_error"] = False
+                self.root.after(
+                    120, lambda: self._action_hotkey_settings(
+                        status=holder["status"],
+                        status_error=holder["status_error"]))
+
+            def cancelled():
+                self.root.after(80, self._action_hotkey_settings)
+
+            self._track_bubble(self._prompt_text(
+                self._target_prompt_title(action), self.tr(label_key),
+                current, submit, on_cancel=cancelled))
 
         def on_close():
             if from_menu:
@@ -164,24 +221,36 @@ class ActionHotkeyMixin:
                   for a in ACTION_HOTKEY_ACTIONS}
         texts = {
             "title": self.tr("acthot_title"),
-            "reset": self.tr("hotkey_btn_reset"),
+            "clear": self.tr("acthot_clear_hotkeys"),
             "close": self.tr("hotkey_btn_close"),
             "edit": self.tr("hotkey_btn_edit"),
+            "target_btn": self.tr("acthot_btn_target"),
+            "target_prefix": self.tr("acthot_target_prefix"),
+            "target_unset": self.tr("acthot_target_unset"),
+            "hint": self.tr("acthot_hint"),
             "press": self.tr("hotkey_press"),
             "need_mod": self.tr("hotkey_need_mod"),
+            "unset": self.tr("hotkey_unset"),
+            "cleared": self.tr("acthot_hotkeys_cleared"),
         }
         try:
-            dlg = BubbleHotkeys(
+            dlg = BubbleActionHotkeys(
                 self.root, texts["title"], list(ACTION_HOTKEY_ACTIONS),
                 labels, self.action_hotkey_map,
+                dict(getattr(self, "action_targets", {}) or {}),
+                list(ACTION_TARGET_ACTIONS),
                 (self.root.winfo_rootx(), self.root.winfo_rooty()),
-                texts, on_change, on_close, on_reset=reset_defaults,
+                texts, on_change, on_close, on_target=on_target,
+                on_clear=reset_defaults,
                 hide_cb=self._clear_bubble)
         except Exception:
             logger.exception("action hotkey bubble failed")
             return
         holder["dlg"] = dlg
         self._track_bubble(dlg, from_menu)
+        if holder.get("status"):
+            dlg._set_status(holder["status"],
+                            error=holder.get("status_error", True))
 
     # ---------- 动作执行 ----------
     def _run_action_hotkey(self, action):

@@ -41,7 +41,7 @@ exe = EXE(
     a.binaries,
     a.datas,
     [],
-    name='ClippyPet-v0.2.20',
+    name='ClippyPet-v0.2.21',
     debug=False,
     bootloader_ignore_signals=False,
     strip=False,

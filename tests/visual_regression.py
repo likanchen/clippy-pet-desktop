@@ -11,11 +11,11 @@ import base64
 import io
 import os
 import sys
-import tempfile
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 sys.path.insert(0, ROOT)
 import clippy_pet as cp  # noqa: E402
+import clippy_actions as ca  # noqa: E402
 from PIL import Image, ImageChops  # noqa: E402
 
 BASELINE = os.path.join(ROOT, "tests", "visual_baseline")
@@ -38,9 +38,16 @@ def _cases():
     actions = ["save", "print", "search", "mail", "trash", "processing"]
     labels = {a: "动作-" + a for a in actions}
     combos = {a: {"mods": ["Ctrl", "Shift"], "key": "p"} for a in actions}
-    texts = {"title": "快捷键设置", "reset": "恢复默认",
-             "close": "关闭", "edit": "修改",
-             "press": "请按下新的组合键", "need_mod": "至少一个修饰键"}
+    action_labels = {a: cp.TR["zh"][ca.ACTION_LABEL_KEYS[a]]
+                     for a in cp.ACTION_HOTKEY_ACTIONS}
+    action_targets = {
+        "open_url": "https://github.com/likanchen/clippy-pet-desktop",
+        "run_script": r"C:\Tools\backup daily.ps1",
+    }
+    action_hint = cp.TR["zh"]["acthot_hint"]
+    action_lay = cp._action_hotkey_layout(
+        cp.ACTION_HOTKEY_ACTIONS, action_labels, cp.ACTION_TARGET_ACTIONS,
+        action_hint)
     sections = [
         ("提醒", [("喝水提醒", "water"), ("喝水间隔…", "water_set"),
                 ("锻炼提醒", "exercise"), ("暂停提醒", "pause")]),
@@ -74,6 +81,15 @@ def _cases():
         out.append(("hotkeys_%s.png" % tag, _img(cp.render_hotkeys_png(
             bw, bh + 22, bw, bh, "快捷键设置", actions, labels, combos,
             "", "恢复默认", "关闭", "修改", "bottom", bw // 2))))
+        # 6) 动作热键设置气泡（8 动作 + 目标动作两行）
+        abw, abh = action_lay["body_w"], action_lay["body_h"]
+        out.append(("action_hotkeys_%s.png" % tag, _img(
+            cp.render_action_hotkeys_png(
+                abw, abh + 22, "动作热键设置", cp.ACTION_HOTKEY_ACTIONS,
+                action_labels, cp.ACTION_TARGET_ACTIONS, action_targets,
+                "", action_hint, "清空热键", "关闭", "修改", "设置目标",
+                "目标：", "未设置（点「设置目标」）", "bottom", abw // 2,
+                accent=cp.OTA_ACCENT))))
     # 主题变体（1.5x 消息气泡）
     cp._set_ui_scale_value(1.5)
     for theme in ("dark", "light"):

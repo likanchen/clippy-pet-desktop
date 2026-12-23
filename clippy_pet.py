@@ -58,7 +58,8 @@ from clippy_bubble import (
     _pick_side,
     plan_bubble_placement, _menu_layout, render_menu_png, BubbleMenu,
     render_input_png, BubbleInput, render_hotkeys_png, BubbleHotkeys,
-    _hotkey_layout, _FONT_CACHE, SettingsDialog)
+    _hotkey_layout, _FONT_CACHE, SettingsDialog,
+    render_action_hotkeys_png, BubbleActionHotkeys, _action_hotkey_layout)
 
 __all__ = [
     "SpeechBubble", "TAIL_LEN", "MAGENTA", "_ScaledDraw", "_tl",
@@ -69,6 +70,8 @@ __all__ = [
     "plan_bubble_placement", "_menu_layout", "render_menu_png", "BubbleMenu",
     "render_input_png", "BubbleInput", "render_hotkeys_png", "BubbleHotkeys",
     "_hotkey_layout", "_FONT_CACHE", "SettingsDialog",
+    "render_action_hotkeys_png", "BubbleActionHotkeys",
+    "_action_hotkey_layout",
     "_parse_version", "_notes_excerpt", "urllib",
     "_in_quiet_range", "_quiet_seconds_left", "next_schedule_occurrence",
     "validate_action_target", "script_command",
@@ -161,7 +164,7 @@ DEFAULT_SETTINGS_FILE = os.path.join(USER_DATA_DIR, "settings.json")
 LEGACY_SETTINGS_FILE = DEFAULT_SETTINGS_FILE
 
 # ---------------- OTA 更新（GitHub Releases） ----------------
-APP_VERSION = "0.2.20"
+APP_VERSION = "0.2.21"
 clippy_ota.USER_AGENT = "ClippyPet/%s" % APP_VERSION
 GITHUB_REPO = "likanchen/clippy-pet-desktop"
 GITHUB_API_LATEST = "https://api.github.com/repos/%s/releases/latest" % GITHUB_REPO
@@ -1265,6 +1268,12 @@ TR = {
         "acthot_on_msg": "动作热键已启用",
         "acthot_off_msg": "动作热键已关闭",
         "acthot_empty": "尚未配置动作热键，请打开「配置动作热键…」",
+        "acthot_btn_target": "设置目标",
+        "acthot_clear_hotkeys": "清空热键",
+        "acthot_target_prefix": "目标：",
+        "acthot_target_unset": "未设置（点「设置目标」）",
+        "acthot_hint": "点「修改」后按下带修饰键（Ctrl / Alt / Shift）的组合键。\n网址、程序或脚本请点「设置目标」配置；未设目标时热键不会执行。",
+        "acthot_hotkeys_cleared": "已清空全部动作热键",
         "acthot_target_title_url": "动作热键 — 打开网址",
         "acthot_target_title_app": "动作热键 — 打开程序/文件",
         "acthot_target_title_script": "动作热键 — 运行脚本",
@@ -1294,6 +1303,7 @@ TR = {
         "settings_hotkeys": "快捷键设置...",
         "hotkey_title": "快捷键设置",
         "hotkey_press": "请按下新的组合键（需含 Ctrl/Shift/Alt）",
+        "hotkey_unset": "未设置",
         "hotkey_btn_edit": "修改",
         "hotkey_btn_reset": "恢复默认",
         "hotkey_btn_close": "关闭",
@@ -1589,6 +1599,12 @@ TR = {
         "acthot_on_msg": "Action hotkeys enabled",
         "acthot_off_msg": "Action hotkeys disabled",
         "acthot_empty": "No action hotkeys configured yet; open Configure action hotkeys…",
+        "acthot_btn_target": "Set target",
+        "acthot_clear_hotkeys": "Clear hotkeys",
+        "acthot_target_prefix": "Target: ",
+        "acthot_target_unset": "not set (click Set target)",
+        "acthot_hint": "Click Edit, then press a combo with Ctrl / Alt / Shift.\nSet URL, app, or script via Set target; actions do nothing without a target.",
+        "acthot_hotkeys_cleared": "All action hotkeys cleared",
         "acthot_target_title_url": "Action hotkey — open URL",
         "acthot_target_title_app": "Action hotkey — open app/file",
         "acthot_target_title_script": "Action hotkey — run script",
@@ -1618,6 +1634,7 @@ TR = {
         "settings_hotkeys": "Hotkeys...",
         "hotkey_title": "Hotkey settings",
         "hotkey_press": "Press the new combination (needs Ctrl/Shift/Alt)",
+        "hotkey_unset": "Not set",
         "hotkey_btn_edit": "Edit",
         "hotkey_btn_reset": "Reset defaults",
         "hotkey_btn_close": "Close",

@@ -523,9 +523,9 @@ class ActionTargetTests(unittest.TestCase):
             def _set_status(self, msg):
                 self.status = msg
 
-        with patch.object(clippy_actions, "BubbleHotkeys", FakeBubble):
+        with patch.object(clippy_actions, "BubbleActionHotkeys", FakeBubble):
             cp.ClippyPet._action_hotkey_settings(x)
-        on_change = calls["args"][7]
+        on_change = calls["args"][9]
         res = on_change("mute_toggle", ["Ctrl"], "p")
         self.assertFalse(res)
         self.assertEqual(x.bubble.status, "hotkey_conflict")
@@ -535,6 +535,91 @@ class ActionTargetTests(unittest.TestCase):
         self.assertEqual(x.action_hotkey_map["mute_toggle"],
                          {"mods": ["Ctrl", "Alt"], "key": "m"})
         x._save_settings.assert_called()
+
+    def test_action_labels_translated_and_target_ui_data(self):
+        x = pet()
+        x.tr = lambda k, **kw: cp.TR["zh"].get(k, k)
+        x.action_hotkey_map = {"screenshot": {"mods": ["Ctrl", "Alt"],
+                                              "key": "s"}}
+        x.action_targets = {"open_url": "https://example.com"}
+        calls = {}
+
+        class FakeBubble:
+            def __init__(self, *a, **kw):
+                calls["args"] = a
+                calls["kw"] = kw
+
+            def _set_status(self, msg, error=True):
+                self.status, self.error = msg, error
+
+        with patch.object(clippy_actions, "BubbleActionHotkeys", FakeBubble):
+            cp.ClippyPet._action_hotkey_settings(x)
+        args = calls["args"]
+        labels = args[3]
+        self.assertEqual(labels["pomo_toggle"], "开始/停止番茄钟")
+        self.assertEqual(labels["screenshot"], "截图（Win+PrintScreen）")
+        self.assertEqual(labels["run_script"], "运行脚本")
+        self.assertFalse(any(str(v).startswith("acthot_") for v in labels.values()), labels)
+        self.assertEqual(args[5], {"open_url": "https://example.com"})
+        self.assertEqual(tuple(args[6]),
+                         ("open_url", "open_app", "run_script"))
+        texts = args[8]
+        self.assertEqual(texts["clear"], "清空热键")
+        self.assertEqual(texts["target_btn"], "设置目标")
+        self.assertEqual(texts["unset"], "未设置")
+        self.assertIn("设置目标", texts["hint"])
+        self.assertTrue(callable(calls["kw"]["on_target"]))
+        self.assertTrue(callable(calls["kw"]["on_clear"]))
+
+    def test_action_hotkey_layout_and_png(self):
+        import base64
+        import io
+        from PIL import Image
+        cp._set_ui_scale_value(1.0)
+        try:
+            labels = {a: cp.TR["zh"][clippy_actions.ACTION_LABEL_KEYS[a]]
+                      for a in cp.ACTION_HOTKEY_ACTIONS}
+            hint = cp.TR["zh"]["acthot_hint"]
+            lay = cp._action_hotkey_layout(
+                cp.ACTION_HOTKEY_ACTIONS, labels,
+                cp.ACTION_TARGET_ACTIONS, hint)
+            self.assertEqual(len(lay["rows"]), 8)
+            self.assertEqual(len(lay["target_rects"]), 3)
+            self.assertEqual(lay["body_w"], 480)
+            # 8 行不得与状态行/提示/按钮重叠
+            for row in lay["rows"]:
+                bottom = row["y"] + (44 if row["target"] else 28)
+                self.assertLessEqual(bottom, lay["status_y"] + 4)
+            self.assertLess(lay["status_y"], lay["hint_y"])
+            self.assertLess(lay["hint_y"], lay["btn_y"])
+            self.assertLess(lay["btn_y"] + 24, lay["body_h"])
+            self.assertGreaterEqual(len(lay["hint_lines"]), 2)
+            # 编辑/目标按钮在行内且不与组合键列重叠
+            for rect in lay["edits"]:
+                self.assertGreaterEqual(rect[1], 40)
+                self.assertGreaterEqual(rect[0], 348)
+            for rect in lay["target_rects"].values():
+                self.assertGreaterEqual(rect[0], 408)
+                self.assertLessEqual(rect[2], 464)
+            bw, bh = lay["body_w"], lay["body_h"]
+
+            def render(targets, status=""):
+                return base64.b64decode(cp.render_action_hotkeys_png(
+                    bw + 22, bh, "动作热键设置", cp.ACTION_HOTKEY_ACTIONS,
+                    labels, cp.ACTION_TARGET_ACTIONS, targets, status,
+                    hint, "清空热键", "关闭", "修改", "设置目标", "目标：",
+                    "未设置（点「设置目标」）", "bottom", 200,
+                    accent=cp.OTA_ACCENT))
+
+            data = render({})
+            im = Image.open(io.BytesIO(data))
+            self.assertEqual(im.size, (bw + 22, bh))
+            self.assertNotEqual(
+                data, render({"open_url": "https://example.com",
+                              "open_app": r"C:\Tools\app.exe",
+                              "run_script": r"C:\Tools\run.bat"}))
+        finally:
+            cp._set_ui_scale_value(1.0)
 
 
 # ---------- 主题 / 台词包 / 诊断 ----------

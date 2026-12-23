@@ -1,0 +1,28 @@
+# yaml-language-server: $schema=https://aka.ms/winget-manifest.defaultLocale.1.6.0.schema.json
+PackageIdentifier: likanchen.ClippyPet
+PackageVersion: 0.2.21
+PackageLocale: en-US
+Publisher: likanchen
+PublisherUrl: https://github.com/likanchen/clippy-pet-desktop
+PublisherSupportUrl: https://github.com/likanchen/clippy-pet-desktop/issues
+PackageName: ClippyPet
+PackageUrl: https://github.com/likanchen/clippy-pet-desktop
+License: Proprietary
+Copyright: Copyright (c) likanchen
+ShortDescription: Clippy desktop pet with reminders, focus timer, skins and updates.
+Description: >-
+  A Windows desktop pet with 10 official Clippy.js characters, water/exercise
+  reminders, eye-rest 20-20-20, scheduled reminders, Pomodoro timer, to-do list,
+  global hotkey animations and actions, custom themes, DND, auto-update and
+  memory of reminder history. Local-only, no telemetry.
+Tags:
+  - desktop
+  - pet
+  - clippy
+  - reminder
+  - pomodoro
+  - todo
+  - productivity
+ReleaseNotesUrl: https://github.com/likanchen/clippy-pet-desktop/releases/tag/v0.2.21
+ManifestType: defaultLocale
+ManifestVersion: 1.6.0

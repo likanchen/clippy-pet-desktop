@@ -1,5 +1,5 @@
 # -*- coding: utf-8 -*-
-"""v0.2.20 新功能真实 Tk 回归（隔离 LOCALAPPDATA）：
+"""v0.2.21 新功能真实 Tk 回归（隔离 LOCALAPPDATA）：
 会话锁屏监听、健康模式/护眼、日程、待办、主题、台词包、动作热键、诊断导出。
 由 tests/run_legacy_ui.py 以独立进程运行。"""
 import ctypes
@@ -8,6 +8,7 @@ import os
 import sys
 import tempfile
 import time
+import types
 import zipfile
 from ctypes import wintypes
 
@@ -159,6 +160,47 @@ pet.action_hotkey_on = True
 pet._hk_fire("act:screenshot")
 assert getattr(pet, "_e2e_act", "") == "screenshot"
 print("ACTION HOTKEY OK")
+
+# 6b) 动作热键设置气泡：中文标签可读、8 行不重叠、目标设置闭环
+pet.action_hotkey_map = {"screenshot": {"mods": ["Ctrl", "Alt"],
+                                        "key": "s"}}
+pet.action_targets = {"open_url": "https://example.com"}
+pet._action_hotkey_settings()
+pump(0.15)
+dlg = pet.bubble
+assert isinstance(dlg, cp.BubbleActionHotkeys), type(dlg)
+assert dlg.winfo_exists()
+assert not any(str(v).startswith("acthot_") for v in dlg._labels.values()), \
+    dlg._labels
+assert dlg._lay["body_h"] >= 400, dlg._lay["body_h"]
+assert dlg._combo_labels["screenshot"].cget("text") == "Ctrl+Alt+s"
+hit = next(r for r, k in dlg._hits if k == "target:open_url")
+dlg._on_click(types.SimpleNamespace(x=(hit[0] + hit[2]) // 2,
+                                    y=(hit[1] + hit[3]) // 2))
+pump(0.15)
+inp = pet.bubble
+assert isinstance(inp, cp.BubbleInput), type(inp)
+inp.var.set("https://example.org/clippy")
+inp._ok()
+pump(0.5)
+dlg2 = pet.bubble
+assert isinstance(dlg2, cp.BubbleActionHotkeys), type(dlg2)
+assert pet.action_targets.get("open_url") == "https://example.org/clippy"
+assert "example.org" in dlg2._status.get(), dlg2._status.get()
+clear_hit = next(r for r, k in dlg2._hits if k == "clear")
+dlg2._on_click(types.SimpleNamespace(x=(clear_hit[0] + clear_hit[2]) // 2,
+                                     y=(clear_hit[1] + clear_hit[3]) // 2))
+pump(0.08)
+assert pet.action_hotkey_map == {}
+assert dlg2.winfo_exists()
+assert "清空" in dlg2._status.get(), dlg2._status.get()
+dlg2.hide()
+pump(0.08)
+assert pet.bubble is None
+pet.action_hotkey_map = {}
+pet.action_targets = {}
+pet._save_settings()
+print("ACTION HOTKEY UI OK")
 
 # 7) 文本输入气泡（日程/待办/动作目标共用）
 dlg = pet._prompt_text("测试标题", "标签", "初始值", lambda v: None)

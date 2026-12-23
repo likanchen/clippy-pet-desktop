@@ -1247,6 +1247,365 @@ class BubbleHotkeys(tk.Toplevel):
             self._on_close()
 
 
+# ---------------- 动作热键设置气泡（独立布局：8 动作 + 目标动作目标编辑） ----------------
+ACTION_HOTKEY_BODY_W = 480
+ACTION_HOTKEY_LABEL_X = 20
+ACTION_HOTKEY_COMBO_X = 198
+ACTION_HOTKEY_COMBO_W = 140
+ACTION_HOTKEY_EDIT_X = (348, 402)
+ACTION_HOTKEY_TARGET_X = (408, 464)
+
+
+def _truncate_to_width(text, font, max_px):
+    """按像素宽度截断文本并追加省略号（超宽时）。"""
+    text = str(text)
+    if font.getlength(text) <= max_px:
+        return text
+    ell = "…"
+    lo, hi = 0, len(text)
+    while lo < hi:
+        mid = (lo + hi + 1) // 2
+        if font.getlength(text[:mid] + ell) <= max_px:
+            lo = mid
+        else:
+            hi = mid - 1
+    return text[:lo] + ell
+
+
+def _action_hotkey_layout(actions, labels, target_actions, hint):
+    """动作热键设置气泡布局：目标动作占两行（热键行 + 当前目标行），
+    底部依次为状态行、说明提示、清空热键/关闭按钮。"""
+    target_set = set(target_actions or ())
+    f_small = _load_logic_font(9)
+    rows, edits, target_rects = [], [], {}
+    y = 48
+    for action in actions:
+        is_target = action in target_set
+        row = {"action": action,
+               "label": str((labels or {}).get(action, action)),
+               "y": y, "target": is_target}
+        edits.append((ACTION_HOTKEY_EDIT_X[0], y - 3,
+                      ACTION_HOTKEY_EDIT_X[1], y + 21))
+        if is_target:
+            target_rects[action] = (
+                ACTION_HOTKEY_TARGET_X[0], y - 3,
+                ACTION_HOTKEY_TARGET_X[1], y + 21)
+            row["target_y"] = y + 25
+            y += 44
+        else:
+            y += 28
+        rows.append(row)
+    status_y = y + 4
+    hint_lines = []
+    for para in str(hint or "").split("\n"):
+        for line in _wrap_text(para, f_small, ACTION_HOTKEY_BODY_W - 40):
+            if line:
+                hint_lines.append(line)
+    hint_y = status_y + 22
+    hint_h = len(hint_lines) * 15
+    btn_y = hint_y + hint_h + 10
+    clear_rect = (132, btn_y, 252, btn_y + 24)
+    close_rect = (268, btn_y, 348, btn_y + 24)
+    return {
+        "body_w": ACTION_HOTKEY_BODY_W,
+        "body_h": btn_y + 24 + 14,
+        "rows": rows, "edits": edits, "target_rects": target_rects,
+        "clear": clear_rect, "close": close_rect,
+        "status_y": status_y, "hint_lines": hint_lines,
+        "hint_y": hint_y, "btn_y": btn_y,
+    }
+
+
+def render_action_hotkeys_png(w, h, title, actions, labels, target_actions,
+                              targets, status, hint, clear_text, close_text,
+                              edit_text, target_text, target_prefix,
+                              target_unset, tail_edge, tail_pos, accent=None):
+    """渲染动作热键设置气泡（整张不透明 PNG + 色键透明），布局见
+    _action_hotkey_layout：基础动作单行，目标动作多一行当前目标。"""
+    lay = _action_hotkey_layout(actions, labels, target_actions, hint)
+    body_w, body_h = lay["body_w"], lay["body_h"]
+    CREAM = _theme()["fill"]
+    BLACK = _theme()["text"]
+    img = Image.new("RGB", (int(round(w * UI_SCALE)),
+                            int(round(h * UI_SCALE))), MAGENTA)
+    d = _ScaledDraw(img)
+    f_title = _load_font(12)
+    f_body = _load_font(11)
+    f_small = _load_font(9)
+    f_status = _load_font(10)
+    f_btn = _load_font(10)
+    ox = TAIL_LEN if tail_edge == "left" else 0
+    oy = TAIL_LEN if tail_edge == "top" else 0
+    tp = tail_pos
+    d.rounded_rectangle([4 + ox, 4 + oy, body_w - 4 + ox, body_h - 4 + oy],
+                        radius=16, fill=CREAM, outline=BLACK, width=2)
+    if tail_edge == "bottom":
+        tri = [(tp - 13, body_h - 4 + oy), (tp + 13, body_h - 4 + oy),
+               (tp, body_h - 4 + oy + TAIL_LEN)]
+    elif tail_edge == "top":
+        tri = [(tp - 13, 4 + oy), (tp + 13, 4 + oy), (tp, 4 + oy - TAIL_LEN)]
+    elif tail_edge == "left":
+        tri = [(4 + ox, tp - 13), (4 + ox, tp + 13), (4 + ox - TAIL_LEN, tp)]
+    else:
+        tri = [(body_w - 4 + ox, tp - 13), (body_w - 4 + ox, tp + 13),
+               (body_w - 4 + ox + TAIL_LEN, tp)]
+    d.polygon(tri, fill=CREAM)
+    d.line([tri[0], tri[1]], fill=CREAM, width=3)
+    d.line([tri[0], tri[2]], fill=BLACK, width=2)
+    d.line([tri[1], tri[2]], fill=BLACK, width=2)
+    color = accent if accent else _theme()["title"]
+    d.text((18 + ox, 13 + oy), title, font=f_title, fill=color)
+    if accent:
+        tw = _load_logic_font(12).getlength(title)
+        d.line([(18 + ox, 30 + oy), (18 + ox + tw, 30 + oy)],
+               fill=accent, width=2)
+    cx0 = body_w - 28 + ox
+    cy0 = 14 + oy
+    d.line([(cx0, cy0), (cx0 + 10, cy0 + 10)], fill=_theme()["muted"], width=1)
+    d.line([(cx0 + 10, cy0), (cx0, cy0 + 10)], fill=_theme()["muted"], width=1)
+
+    max_label_w = (ACTION_HOTKEY_COMBO_X - 12 - ACTION_HOTKEY_LABEL_X) \
+        * UI_SCALE
+    for row, rect in zip(lay["rows"], lay["edits"], strict=False):
+        action, y = row["action"], row["y"]
+        label = _truncate_to_width(row["label"], f_body, max_label_w)
+        d.text((ACTION_HOTKEY_LABEL_X + ox, y + oy), label,
+               font=f_body, fill=BLACK)
+        _draw_button(d, rect[0] + ox, rect[1] + oy,
+                     rect[2] + ox, rect[3] + oy, edit_text, f_btn)
+        if row["target"]:
+            trect = lay["target_rects"][action]
+            _draw_button(d, trect[0] + ox, trect[1] + oy,
+                         trect[2] + ox, trect[3] + oy, target_text, f_btn)
+            tgt = str((targets or {}).get(action, "") or "").strip()
+            line = target_prefix + (tgt if tgt else target_unset)
+            line = _truncate_to_width(line, f_small, (body_w - 40) * UI_SCALE)
+            d.text((ACTION_HOTKEY_LABEL_X + ox, (y + 25) + oy), line,
+                   font=f_small,
+                   fill=_theme()["body_text"] if tgt else _theme()["error"])
+    if status:
+        d.text((ACTION_HOTKEY_LABEL_X + ox, lay["status_y"] + oy),
+               _truncate_to_width(status, f_status,
+                                  (body_w - 40) * UI_SCALE),
+               font=f_status, fill=_theme()["error"])
+    for i, line in enumerate(lay["hint_lines"]):
+        d.text((ACTION_HOTKEY_LABEL_X + ox, lay["hint_y"] + i * 15 + oy),
+               line, font=f_small, fill=_theme()["muted"])
+    clear, close = lay["clear"], lay["close"]
+    _draw_button(d, clear[0] + ox, clear[1] + oy,
+                 clear[2] + ox, clear[3] + oy, clear_text, f_btn)
+    _draw_button(d, close[0] + ox, close[1] + oy,
+                 close[2] + ox, close[3] + oy, close_text, f_btn)
+    _punch_transparent(img, [4 + ox, 4 + oy, body_w - 4 + ox, body_h - 4 + oy],
+                       tri, scale=UI_SCALE)
+    buf = io.BytesIO()
+    img.save(buf, format="PNG")
+    return base64.b64encode(buf.getvalue()).decode("ascii")
+
+
+class BubbleActionHotkeys(tk.Toplevel):
+    """动作热键设置气泡：显示 8 个动作、热键、目标动作当前目标与目标/清空按钮。"""
+    BG = "#FF00FF"
+
+    def __init__(self, master, title, actions, labels, combos, targets,
+                 target_actions, clippy_pos, texts, on_change, on_close,
+                 on_target=None, on_clear=None, hide_cb=None):
+        super().__init__(master)
+        self._title = title
+        self._actions = list(actions)
+        self._labels = dict(labels or {})
+        self._combos = combos
+        self._targets = dict(targets or {})
+        self._target_actions = tuple(target_actions or ())
+        self._texts = dict(texts or {})
+        self._on_change = on_change
+        self._on_close = on_close
+        self._on_target = on_target
+        self._on_clear = on_clear
+        self._hide_cb = hide_cb
+        self._capturing = None
+        self.overrideredirect(True)
+        self.attributes("-topmost", True)
+        try:
+            self.attributes("-transparentcolor", "magenta")
+        except tk.TclError:
+            pass
+        self.configure(bg=self.BG)
+        lay = _action_hotkey_layout(
+            self._actions, self._labels, self._target_actions,
+            self._texts.get("hint", ""))
+        self._lay = lay
+        body_w, body_h = lay["body_w"], lay["body_h"]
+        cx, cy = clippy_pos
+        vx, vy, sw, sh = _virtual_screen()
+        cw = master.winfo_width() or 248
+        ch = master.winfo_height() or 186
+        bx, by, W, H, edge, tp, ox, oy = plan_tail_bubble(
+            cx, cy, cw, ch, body_w, body_h, vx, vy, sw, sh)
+        self._ox, self._oy = ox, oy
+        self._frame = (W, H, edge, tp, ox, oy)
+        self._photo = tk.PhotoImage(master=self, data=self._render(""))
+        cv = tk.Canvas(self, width=int(round(W * UI_SCALE)),
+                       height=int(round(H * UI_SCALE)), bg=self.BG,
+                       highlightthickness=0, bd=0)
+        cv.pack()
+        self._cv = cv
+        self._img = cv.create_image(int(round(W * UI_SCALE)) // 2,
+                                    int(round(H * UI_SCALE)) // 2,
+                                    image=self._photo)
+        self._combo_labels = {}
+        for row in lay["rows"]:
+            lbl = tk.Label(self, text="", bg=_theme()["tk_bg"],
+                           fg=_theme()["tk_fg"], bd=0, padx=0, pady=0,
+                           highlightthickness=0, anchor="w",
+                           font=("Consolas", 10))
+            cv.create_window(
+                int((ACTION_HOTKEY_COMBO_X + ox) * UI_SCALE),
+                int((row["y"] + oy) * UI_SCALE), anchor="nw",
+                width=int(round(ACTION_HOTKEY_COMBO_W * UI_SCALE)),
+                window=lbl)
+            self._combo_labels[row["action"]] = lbl
+        self._status = tk.StringVar(value="")
+        self._status_label = tk.Label(
+            self, textvariable=self._status, bg=_theme()["tk_bg"],
+            fg=_theme()["error"], bd=0, padx=0, pady=0,
+            highlightthickness=0, anchor="w")
+        cv.create_window(
+            int((ACTION_HOTKEY_LABEL_X + ox) * UI_SCALE),
+            int((lay["status_y"] + oy) * UI_SCALE), anchor="nw",
+            width=int(round((body_w - 40) * UI_SCALE)),
+            window=self._status_label)
+        shift = lambda r: (r[0] + ox, r[1] + oy, r[2] + ox, r[3] + oy)
+        self._hits = []
+        for row, rect in zip(lay["rows"], lay["edits"], strict=False):
+            self._hits.append((tuple(int(v * UI_SCALE) for v in shift(rect)),
+                               "edit:" + row["action"]))
+        for action, rect in lay["target_rects"].items():
+            self._hits.append((tuple(int(v * UI_SCALE) for v in shift(rect)),
+                               "target:" + action))
+        self._hits += [
+            (tuple(int(v * UI_SCALE) for v in shift(lay["clear"])), "clear"),
+            (tuple(int(v * UI_SCALE) for v in shift(lay["close"])), "close"),
+        ]
+        self._close_rect = (int((body_w - 36 + ox) * UI_SCALE),
+                            int((8 + oy) * UI_SCALE),
+                            int((body_w - 8 + ox) * UI_SCALE),
+                            int((30 + oy) * UI_SCALE))
+        cv.bind("<Button-1>", self._on_click)
+        cv.bind("<Motion>", self._on_motion)
+        self.geometry(f"+{bx}+{by}")
+        self._refresh()
+        self.bind("<Escape>", lambda _e: self._close())
+        self.bind("<KeyPress>", self._on_key)
+        self.focus_force()
+
+    def _render(self, status):
+        W, H, edge, tp, _ox, _oy = self._frame
+        return render_action_hotkeys_png(
+            W, H, self._title, self._actions, self._labels,
+            self._target_actions, self._targets, status,
+            self._texts.get("hint", ""), self._texts.get("clear", "Clear"),
+            self._texts.get("close", "Close"),
+            self._texts.get("edit", "Edit"),
+            self._texts.get("target_btn", "Target"),
+            self._texts.get("target_prefix", "Target: "),
+            self._texts.get("target_unset", "not set"),
+            edge, tp, accent=OTA_ACCENT)
+
+    def _refresh(self):
+        muted = "#%02x%02x%02x" % _theme()["muted"]
+        for action, lbl in self._combo_labels.items():
+            combo = self._combos.get(action) or {}
+            if combo.get("key"):
+                txt = "+".join(list(combo.get("mods", []))
+                               + [str(combo.get("key", ""))])
+                lbl.configure(text=txt, fg=_theme()["tk_fg"])
+            else:
+                lbl.configure(text=self._texts.get("unset", "Not set"),
+                              fg=muted)
+        self._status.set("")
+        self._photo.configure(data=self._render(""))
+
+    def _set_status(self, text, error=True):
+        self._status.set(text)
+        self._status_label.configure(
+            fg=_theme()["error"] if error else _theme()["tk_fg"])
+
+    def _on_key(self, e):
+        if not self._capturing:
+            return "break"
+        keysym = str(e.keysym)
+        if keysym in ("Shift_L", "Shift_R", "Control_L", "Control_R",
+                      "Alt_L", "Alt_R", "Win_L", "Win_R",
+                      "Super_L", "Super_R"):
+            return "break"
+        mods = []
+        if e.state & 0x4:
+            mods.append("Ctrl")
+        if e.state & 0x1:
+            mods.append("Shift")
+        if e.state & 0x8:
+            mods.append("Alt")
+        if not mods:
+            self._set_status(self._texts.get("need_mod", ""))
+            return "break"
+        key = keysym.lower() if len(keysym) == 1 else keysym
+        if not _key_vk(key):
+            return "break"
+        action = self._capturing
+        self._capturing = None
+        accepted = self._on_change(action, mods, key)
+        if accepted is not False:
+            self._refresh()
+        self.focus_force()
+        return "break"
+
+    @staticmethod
+    def _in(px, py, rect):
+        x1, y1, x2, y2 = rect
+        return x1 <= px <= x2 and y1 <= py <= y2
+
+    def _on_click(self, e):
+        for rect, key in self._hits:
+            if self._in(e.x, e.y, rect):
+                if key.startswith("edit:"):
+                    self._capturing = key[5:]
+                    self._set_status(self._texts.get("press", ""))
+                    self.focus_force()
+                elif key.startswith("target:"):
+                    action = key[7:]
+                    if callable(self._on_target):
+                        self._on_target(action)
+                elif key == "clear":
+                    if callable(self._on_clear):
+                        self._on_clear()
+                    self._refresh()
+                    self._set_status(self._texts.get("cleared", ""),
+                                     error=False)
+                elif key == "close":
+                    self._close()
+                return
+        if self._in(e.x, e.y, self._close_rect):
+            self._close()
+
+    def _on_motion(self, e):
+        over = any(self._in(e.x, e.y, r) for r, _k in self._hits) or \
+            self._in(e.x, e.y, self._close_rect)
+        self._cv.config(cursor="hand2" if over else "")
+
+    def hide(self):
+        self._capturing = None
+        _hide_dialog(self)
+
+    def _close(self):
+        try:
+            self.destroy()
+        finally:
+            if callable(getattr(self, "_hide_cb", None)):
+                self._hide_cb()
+            self._on_close()
+
+
 
 
 class SettingsDialog(tk.Toplevel):

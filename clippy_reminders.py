@@ -474,11 +474,12 @@ class ReminderMixin:
         self._build_menu()
         self.say(self.tr("schedule_cleared"), auto_hide_ms=3000)
 
-    def _prompt_text(self, title, label, initial, on_ok, accent=None):
+    def _prompt_text(self, title, label, initial, on_ok, accent=None,
+                     on_cancel=None):
         return BubbleInput(
             self.root, title, label=label, value=initial,
             ok_text=self.tr("btn_ok"), cancel_text=self.tr("btn_cancel"),
-            on_ok=on_ok,
+            on_ok=on_ok, on_cancel=on_cancel,
             clippy_pos=(self.root.winfo_rootx(), self.root.winfo_rooty()),
             accent=accent)
 
