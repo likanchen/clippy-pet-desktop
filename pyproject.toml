@@ -1,6 +1,6 @@
 [tool.ruff]
 line-length = 120
-target-version = "py310"
+target-version = "py311"
 
 [tool.ruff.lint]
 # 语法级错误 + 未定义/未使用 + bugbear 常见缺陷（2026-12 质量门禁升级）
@@ -12,7 +12,7 @@ ignore = []
 "make_release.py" = ["F821"]
 
 [tool.mypy]
-python_version = "3.10"
+python_version = "3.11"
 check_untyped_defs = true
 ignore_missing_imports = true
 warn_unused_ignores = true

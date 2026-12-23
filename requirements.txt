@@ -1,5 +1,6 @@
 # 运行与构建依赖（版本固定，保证 CI 与本地构建一致）
-Pillow==12.3.0
+# 需要 Python 3.11+（Pillow 13.0.0 的最低 Python 版本要求）
+Pillow==13.0.0
 pystray==0.19.5
 PyInstaller==6.17.0
 ruff==0.17.8

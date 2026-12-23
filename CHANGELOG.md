@@ -2,6 +2,18 @@
 
 Clippy 桌面宠物（likanchen/clippy-pet-desktop）发布记录。
 
+## [v0.2.22] — 2026-12-23（升级 Pillow 13.0.0 / Python 3.11）
+
+### 依赖与构建环境
+- **Pillow 12.3.0 → 13.0.0**：`requirements.txt` 固定 `Pillow==13.0.0`；Pillow 13 要求 Python ≥ 3.11。
+- **Python 3.10 → 3.11**：CI / Release 的 `actions/setup-python` 升至 `3.11`；`pyproject.toml` 的 ruff `target-version = "py311"`、mypy `python_version = "3.11"` 同步。
+- **源码运行说明**：README / README.en 注明需要 Python 3.11+，源码运行改用 `python -m pip install -r requirements.txt`（安装与 CI/构建一致的固定依赖）。
+- **Dependabot**：保留 Pillow future major 的忽略规则（14+ 可能继续提高 Python 下限），13.x 的 minor/patch 仍可自动提示；更新注释说明当前已升级到 Python 3.11 / Pillow 13。
+
+### 验证
+- 在 **Python 3.11.9 + Pillow 13.0.0** 隔离环境中：206 项无桌面单测、ruff、mypy、smoke 冒烟、13 个 Tk 回归脚本、26 张视觉基线全部通过（Pillow 13 渲染结果与 12.3 基线逐像素一致）。
+- PyInstaller 6.17.0 构建 onefile / onedir、安装程序、OTA 端到端自测、`winget validate` 与发布流水线通过；公开资产由 CI 的 Python 3.11 环境重新构建上传。
+
 ## [v0.2.21] — 2026-12-23（动作热键设置界面修复与重做）
 
 ### 修复

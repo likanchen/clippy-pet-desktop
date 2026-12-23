@@ -91,7 +91,7 @@
 ## 🚀 运行
 
 ### 方式一：安装程序（推荐）
-运行 `ClippyPet-v0.2.21-setup.exe`（Inno Setup，每用户安装到
+运行 `ClippyPet-v0.2.22-setup.exe`（Inno Setup，每用户安装到
 `%LOCALAPPDATA%\Programs\ClippyPet`，无需管理员权限）：自动创建开始菜单快捷方式，
 可选桌面快捷方式和开机自启；卸载可在「设置 → 应用」或开始菜单中完成。
 安装版使用 onedir 目录结构，启动快且支持 OTA 自动更新。
@@ -99,12 +99,13 @@ winget 清单已生成并校验，见 [packaging/winget/README.md](packaging/win
 提交到 winget 社区仓库后即可 `winget install likanchen.ClippyPet`。
 
 ### 方式二：免安装包
-- `ClippyPet-v0.2.21.exe`（onefile 单文件）：双击即用，**无需安装 Python**；适合便携
-- `ClippyPet-v0.2.21-windows-dir.zip`（onedir 目录包）：解压即用，启动更快，支持 OTA 就地更新
+- `ClippyPet-v0.2.22.exe`（onefile 单文件）：双击即用，**无需安装 Python**；适合便携
+- `ClippyPet-v0.2.22-windows-dir.zip`（onedir 目录包）：解压即用，启动更快，支持 OTA 就地更新
 
 ### 方式三：源码运行
+需要 **Python 3.11+**（Pillow 13.0.0 的最低 Python 版本要求）：
 ```bash
-pip install pillow pyinstaller
+python -m pip install -r requirements.txt
 python clippy_pet.py
 ```
 或双击 `run_clippy-pet.bat`（无控制台窗口，经计划任务启动避免被终端清理）。
@@ -128,13 +129,13 @@ python clippy_pet.py
 ## 🛠 打包成 exe
 
 ```bash
-python -m PyInstaller --noconfirm --clean ClippyPet-v0.2.21.spec
-python -m PyInstaller --noconfirm --clean --distpath dist-dir ClippyPet-v0.2.21-dir.spec
+python -m PyInstaller --noconfirm --clean ClippyPet-v0.2.22.spec
+python -m PyInstaller --noconfirm --clean --distpath dist-dir ClippyPet-v0.2.22-dir.spec
 python make_installer.py --require      # 需要 Inno Setup 6（ISCC.exe）
 python make_winget_manifest.py          # 生成并本地校验 winget 清单
 ```
-- 产物：`dist/ClippyPet-v0.2.21.exe`（onefile）、`dist-dir/ClippyPet-v0.2.21/`（onedir）、
-  `dist/ClippyPet-v0.2.21-setup.exe`（安装程序，47 MB 左右）
+- 产物：`dist/ClippyPet-v0.2.22.exe`（onefile）、`dist-dir/ClippyPet-v0.2.22/`（onedir）、
+  `dist/ClippyPet-v0.2.22-setup.exe`（安装程序，47 MB 左右）
 - 生成图标：`python make_icon.py`（从 Clippy 第一帧生成 `clippy.ico`）
 - 配置与轮转错误日志保存到 `%LOCALAPPDATA%\ClippyPet\`；首次启动会读取并迁移 exe / 源码目录中的旧 `settings.json`，旧文件保留。
 - 质量门禁：`ruff`（E9/F/B）覆盖全部运行与构建脚本、`mypy` 校验 5 个纯逻辑模块（`clippy_settings`、`clippy_ota`、`clippy_sound`、`clippy_update_helper`、`clippy_session`）、Dependabot 每周检查 pip 依赖与 Actions。
@@ -160,8 +161,8 @@ clippy-pet/
 │   ├── <皮肤>/        # 10 款皮肤：frames/*.png 精灵帧 + animations.json
 │   └── dl/skins/<皮肤>/     # 原始官方素材（agent.js + map.png）
 ├── extract_skins.py         # 皮肤素材提取脚本（从原始素材重建 assets/<皮肤>/）
-├── ClippyPet-v0.2.21.spec   # PyInstaller 打包配置
-├── ClippyPet-v0.2.21-dir.spec  # onedir 打包配置
+├── ClippyPet-v0.2.22.spec   # PyInstaller 打包配置
+├── ClippyPet-v0.2.22-dir.spec  # onedir 打包配置
 ├── make_icon.py             # exe 图标生成脚本
 ├── launch.py                # 后台启动器（计划任务方式，避免被终端清理）
 ├── run_clippy-pet.bat        # 无控制台启动脚本（经计划任务）
@@ -219,8 +220,8 @@ python -X utf8 tests\ota_e2e.py             # 需先构建 dist/ClippyPet-vX.exe
 
 ## 双包与更新说明
 
-- **双包**：`ClippyPet-v0.2.21-windows.zip` 为单文件 onefile 包（双击即用，支持版本化 exe OTA）；`ClippyPet-v0.2.21-windows-dir.zip` 为目录包（onedir，启动免解包、更快，支持就地 OTA）。**长期使用推荐目录包或安装程序**：onefile 每次启动都要解压约 24 MB 到临时目录，机械硬盘或低配机上首屏可能慢 2–4 秒；目录包解压一次即可，后续启动明显更快，皮肤下载也直接落在 exe 同目录。仅在你确实需要"单文件便携"时选 onefile。
-- **安装程序**：`ClippyPet-v0.2.21-setup.exe`（Inno Setup）安装同样内容到 `%LOCALAPPDATA%\Programs\ClippyPet`，每用户安装、可选开机自启；卸载时清理开始菜单/桌面快捷方式与自启项。本地静默安装/卸载、静默安装下的自启注册与清理均已实测。
+- **双包**：`ClippyPet-v0.2.22-windows.zip` 为单文件 onefile 包（双击即用，支持版本化 exe OTA）；`ClippyPet-v0.2.22-windows-dir.zip` 为目录包（onedir，启动免解包、更快，支持就地 OTA）。**长期使用推荐目录包或安装程序**：onefile 每次启动都要解压约 24 MB 到临时目录，机械硬盘或低配机上首屏可能慢 2–4 秒；目录包解压一次即可，后续启动明显更快，皮肤下载也直接落在 exe 同目录。仅在你确实需要"单文件便携"时选 onefile。
+- **安装程序**：`ClippyPet-v0.2.22-setup.exe`（Inno Setup）安装同样内容到 `%LOCALAPPDATA%\Programs\ClippyPet`，每用户安装、可选开机自启；卸载时清理开始菜单/桌面快捷方式与自启项。本地静默安装/卸载、静默安装下的自启注册与清理均已实测。
 - **双包均可自动更新**：onefile 下载并替换版本化 exe；onedir 下载 `-windows-dir.zip`、校验并就地替换 `_internal`，失败回滚旧版并写 `update_failed.txt`。升级成功后自动清理旧版本 exe / 暂存目录。
 - **更新镜像**：GitHub 不通时，在 `settings.json` 写镜像前缀，如 `"update_mirror": "https://ghproxy.net"`；更新检查在直连失败时回退到 `<mirror>/<api-url>`，下载与 `SHA256SUMS` 自动切镜像重试。
 - **社区翻译**：exe 同目录（或用户数据目录）放 `tr_zh.json` / `tr_en.json` 可覆盖内置字符串；放 `phrases_zh.json` / `phrases_en.json` 可覆盖台词列表（见 [docs/phrases.md](docs/phrases.md)）。

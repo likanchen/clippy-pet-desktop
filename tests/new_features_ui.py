@@ -1,5 +1,5 @@
 # -*- coding: utf-8 -*-
-"""v0.2.21 新功能真实 Tk 回归（隔离 LOCALAPPDATA）：
+"""v0.2.22 新功能真实 Tk 回归（隔离 LOCALAPPDATA）：
 会话锁屏监听、健康模式/护眼、日程、待办、主题、台词包、动作热键、诊断导出。
 由 tests/run_legacy_ui.py 以独立进程运行。"""
 import ctypes

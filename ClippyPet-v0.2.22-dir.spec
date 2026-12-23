@@ -1,11 +1,11 @@
 # -*- mode: python ; coding: utf-8 -*-
-# onefile 打包：素材与运行时全部打进单个 exe
-# Settings/logs are stored in the user data directory.
+# onedir 打包：启动免解包（对比 onefile 每次启动解压 66MB 到 _MEI）。
+# 素材与运行时放在 _internal/，适合解压后长期使用的安装形态。
 from pathlib import Path
 
-# Explicit runtime inputs: exclude original sprites, legacy copies and HD scratch assets.
 asset_root = Path(SPECPATH) / "assets"
-skin_ids = ("clippy",)   # 单文件包只内置默认皮肤；其余皮肤按需下载
+skin_ids = ("clippy", "merlin", "genie", "bonzi", "peedy",
+            "rover", "links", "rocky", "f1", "genius")
 runtime_data = []
 for skin in skin_ids:
     runtime_data.append((str(asset_root / skin / "animations.json"), "assets/" + skin))
@@ -27,8 +27,6 @@ a = Analysis(
     hookspath=[],
     hooksconfig={},
     runtime_hooks=[],
-    # 应用不使用 numpy/scipy 等重型科学计算库；避免被 hook 误引入，
-    # 瘦身 exe 并缩短 onefile 解压启动时间。
     excludes=['numpy', 'scipy', 'pandas', 'matplotlib'],
     noarchive=False,
     optimize=0,
@@ -38,10 +36,8 @@ pyz = PYZ(a.pure)
 exe = EXE(
     pyz,
     a.scripts,
-    a.binaries,
-    a.datas,
     [],
-    name='ClippyPet-v0.2.21',
+    name='ClippyPet-v0.2.22',
     debug=False,
     bootloader_ignore_signals=False,
     strip=False,
@@ -53,4 +49,11 @@ exe = EXE(
     codesign_identity=None,
     entitlements_file=None,
     icon=['clippy.ico'],
+)
+
+coll = COLLECT(
+    exe,
+    a.binaries,
+    a.datas,
+    name='ClippyPet-v0.2.22',
 )

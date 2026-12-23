@@ -1,5 +1,5 @@
 ; ClippyPet Inno Setup 安装脚本（每用户安装，便于 OTA 自动更新）
-; 由 make_installer.py 调用：ISCC /DAppVersion=0.2.21 /DStageDir=... /DOutputDir=...
+; 由 make_installer.py 调用：ISCC /DAppVersion=0.2.22 /DStageDir=... /DOutputDir=...
 #ifndef AppVersion
   #define AppVersion "0.0.0"
 #endif

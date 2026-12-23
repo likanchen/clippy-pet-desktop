@@ -10,8 +10,8 @@ updates:
       python-deps:
         patterns: ["*"]
     ignore:
-      # Pillow 13+ 要求 Python >= 3.11，而 CI 仍固定 Python 3.10；
-      # 待项目升级 Python 版本后再放开 Pillow major 更新。
+      # 已将 Pillow 手动升级到 13.0.0（CI 使用 Python 3.11）；
+      # 未来 major（14+）可能再次提高 Python 下限，仍仅自动接受 13.x 的 minor/patch。
       - dependency-name: "Pillow"
         update-types: ["version-update:semver-major"]
 
