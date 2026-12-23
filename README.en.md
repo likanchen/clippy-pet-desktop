@@ -59,6 +59,8 @@ This project uses **DeepSeekV4-Flash-0731** for vibe coding.
   missing/invalid targets never run; script targets show an extra confirmation warning
 - See [docs/action-hotkeys.md](docs/action-hotkeys.md) (Chinese)
 
+![Action hotkey settings](docs/images/action_hotkeys.png)
+
 ### 🖥 Display Controls
 - **Always on top** (default on)
 - **Fullscreen DND**: auto-hides the pet and silences reminders when a true fullscreen app is detected (video/game/presentation), auto-restores on exit; **takes priority over always-on-top** — hides even when pinned, including Chrome F11 fullscreen
