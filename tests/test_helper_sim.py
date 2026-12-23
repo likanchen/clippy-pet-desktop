@@ -50,7 +50,10 @@ class HelperSimTests(unittest.TestCase):
             with tempfile.TemporaryDirectory(ignore_cleanup_errors=True) as td2:
                 sleeper_exe = os.path.join(td2, "t.exe")
                 shutil.copy(cmd_src, sleeper_exe)
-                sleeper = subprocess.Popen([sleeper_exe, "/k"])
+                # 用 cmd /c ping 保持存活：不依赖交互式 stdin（CI 中 stdin 为 NUL，
+                # cmd /k 可能因 EOF 立即退出，导致 helper 合法地立即复制而误报）
+                sleeper = subprocess.Popen(
+                    [sleeper_exe, "/c", "ping -n 30 127.0.0.1 >nul"])
                 try:
                     staged = self._whoami_copy(td, "s.exe")
                     target = os.path.join(td, "t.exe")
