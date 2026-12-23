@@ -158,7 +158,8 @@ class HelperScriptTests(unittest.TestCase):
                 with open(p, encoding="mbcs") as f:
                     text = f.read()
             self.assertIn('IMAGENAME eq', text)
-            self.assertIn('find /c /v ""', text)      # 行数判活，非子串匹配
+            self.assertIn('find /I "t.exe"', text)     # 按进程名匹配（不依赖本地化 INFO 行）
+            self.assertIn("if errorlevel 1 goto wait_done", text)
             self.assertIn("install.lock", text)
             self.assertIn("goto copy", text)          # 覆盖失败重试
             self.assertIn(":copy", text)

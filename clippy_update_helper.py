@@ -29,13 +29,11 @@ def write_update_helper(staged, target, *, stage_dir, app_version,
         wait_block = [
             "set /a n=0",
             ":wait",
-            "set cnt=0",
             # 等「所有同名 exe 进程」退出：onefile 的 bootloader 父进程与子
             # 进程同名，只等 old_pid 会漏父进程（真机曾因此弹 Python DLL 错）
-            'for /f %%a in (\'tasklist /NH /FI "IMAGENAME eq '
-            + old_base
-            + '" 2^>nul ^| find /c /v ""\') do set cnt=%%a',
-            'if "%cnt%"=="0" goto wait_done',
+            'tasklist /NH /FI "IMAGENAME eq ' + old_base
+            + '" 2>nul | find /I "' + old_base + '" >nul',
+            "if errorlevel 1 goto wait_done",
             "ping -n %d 127.0.0.1 >nul" % max(1, int(wait_poll)),
             "set /a n+=1",
             "if %n% lss 15 goto wait",
@@ -162,10 +160,9 @@ def write_dir_update_helper(staged_dir, app_dir, old_exe, new_exe, *,
         wait_block = [
             "set /a n=0",
             ":wait",
-            "set cnt=0",
-            'for /f %%a in (\'tasklist /NH /FI "IMAGENAME eq '
-            + old_base + '" 2^>nul ^| find /c /v ""\') do set cnt=%%a',
-            'if "%cnt%"=="0" goto wait_done',
+            'tasklist /NH /FI "IMAGENAME eq ' + old_base
+            + '" 2>nul | find /I "' + old_base + '" >nul',
+            "if errorlevel 1 goto wait_done",
             "ping -n %d 127.0.0.1 >nul" % max(1, int(wait_poll)),
             "set /a n+=1",
             "if %n% lss 15 goto wait",

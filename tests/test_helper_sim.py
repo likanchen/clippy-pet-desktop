@@ -22,10 +22,12 @@ FAST = dict(wait_poll=1, copy_retry=1, launch_grace=2, launch_retry=2)
 @unittest.skipUnless(sys.platform == "win32", "Windows cmd only")
 class HelperSimTests(unittest.TestCase):
     @staticmethod
-    def _helper(td, staged, target, pid=None, explorer=True):
+    def _helper(td, staged, target, pid=None, explorer=True, **overrides):
+        opts = dict(FAST)
+        opts.update(overrides)
         with mock.patch.object(cp, "UPDATE_STAGE_DIR", td):
             return cp._write_update_helper(
-                staged, target, old_pid=pid, **FAST,
+                staged, target, old_pid=pid, **opts,
                 explorer_fallback=explorer)
 
     @staticmethod
@@ -62,7 +64,10 @@ class HelperSimTests(unittest.TestCase):
                         "sleeper t.exe exited before helper test")
                     staged = self._whoami_copy(td, "s.exe")
                     target = os.path.join(td, "t.exe")
-                    h = self._helper(td, staged, target, pid=sleeper.pid)
+                    # wait_poll=2（ping -n 2 ≈ 1s/轮）让 15 轮上限 ≈15s，
+                    # 足以覆盖下面 2.5s 的「旧进程存活时不得复制」观察窗。
+                    h = self._helper(td, staged, target, pid=sleeper.pid,
+                                     wait_poll=2)
                     proc = subprocess.Popen(["cmd", "/c", h])
                     time.sleep(2.5)
                     if os.path.exists(target):
@@ -88,11 +93,12 @@ class HelperSimTests(unittest.TestCase):
         with tempfile.TemporaryDirectory(ignore_cleanup_errors=True) as td:
             sleeper = subprocess.Popen(
                 ["cmd", "/c", "ping -n 9 127.0.0.1 >nul"])
+            p1 = None
             try:
                 staged = self._whoami_copy(td, "s.exe")
                 target = os.path.join(td, "t.exe")
                 h1 = self._helper(td, staged, target, pid=sleeper.pid)
-                subprocess.Popen(["cmd", "/c", h1])
+                p1 = subprocess.Popen(["cmd", "/c", h1])
                 time.sleep(1.5)
                 self.assertTrue(os.path.exists(
                     os.path.join(td, "install.lock")))
@@ -109,6 +115,15 @@ class HelperSimTests(unittest.TestCase):
                 self.assertTrue(os.path.exists(staged2),
                                 "second helper consumed its staged file")
             finally:
+                # h1 仍在运行：先连同子进程终止，避免脚本所在临时目录被清理后
+                # cmd 挂在半途并持有测试进程的 stdout 管道。
+                if p1 is not None:
+                    subprocess.run(["taskkill", "/F", "/T", "/PID",
+                                    str(p1.pid)], capture_output=True)
+                    try:
+                        p1.wait(timeout=5)
+                    except Exception:
+                        pass
                 sleeper.kill()
                 sleeper.wait()
 
