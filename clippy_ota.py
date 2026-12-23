@@ -47,14 +47,59 @@ def _short_err(err):
     return (s[0] if s else "unknown")[:80]
 
 
-def _fetch_release_latest():
-    """请求 GitHub 最新 release JSON；网络/解析失败抛异常。"""
-    req = urllib.request.Request(GITHUB_API_LATEST, headers={
-        "Accept": "application/vnd.github+json",
-        "User-Agent": USER_AGENT,
-    })
-    with urllib.request.urlopen(req, timeout=UPDATE_HTTP_TIMEOUT) as r:
-        return json.loads(r.read().decode("utf-8"))
+# 最近一次成功响应缓存（ETag/If-None-Match，仅主 API；镜像不带 ETag 防 304 语义不一致）
+_RELEASE_CACHE = {"etag": "", "release": None}
+
+
+def _reset_release_cache():
+    _RELEASE_CACHE.update({"etag": "", "release": None})
+
+
+def _api_mirror_url(url, mirror):
+    """镜像前缀只接受 http(s)，返回 <mirror>/<完整 API URL>；否则空串。"""
+    m = (mirror or "").strip().rstrip("/")
+    if not m or not (m.startswith("https://") or m.startswith("http://")):
+        return ""
+    return m + "/" + url
+
+
+def _fetch_release_latest(mirror=""):
+    """请求 GitHub 最新 release JSON；支持 API 镜像回退 + ETag 304 缓存。
+    主 API 失败（网络/限流）时尝试 `<mirror>/<api-url>`；304 返回内存缓存；
+    网络/解析全失败抛最后一个异常（不返回过期缓存，避免误报已是最新）。"""
+    urls = [GITHUB_API_LATEST]
+    mir = _api_mirror_url(GITHUB_API_LATEST, mirror)
+    if mir:
+        urls.append(mir)
+    cached = _RELEASE_CACHE.get("release")
+    etag = _RELEASE_CACHE.get("etag") or ""
+    last: Exception | None = None
+    for i, url in enumerate(urls):
+        headers = {"Accept": "application/vnd.github+json",
+                   "User-Agent": USER_AGENT}
+        if etag and i == 0:
+            headers["If-None-Match"] = etag
+        req = urllib.request.Request(url, headers=headers)
+        try:
+            with urllib.request.urlopen(req, timeout=UPDATE_HTTP_TIMEOUT) as r:
+                data = json.loads(r.read().decode("utf-8"))
+                new_etag = ""
+                resp_headers = getattr(r, "headers", None)
+                if resp_headers is not None:
+                    new_etag = (resp_headers.get("ETag")
+                                or resp_headers.get("etag") or "")
+                _RELEASE_CACHE["etag"] = new_etag
+                _RELEASE_CACHE["release"] = data
+                return data
+        except urllib.error.HTTPError as e:
+            if e.code == 304 and cached is not None:
+                return cached
+            last = e
+        except Exception as e:
+            last = e
+    if last is not None:
+        raise last
+    raise RuntimeError("release fetch failed")
 
 
 def _pick_update_assets(release):
@@ -68,6 +113,15 @@ def _pick_update_assets(release):
         elif sums is None and name in ("sha256sums.txt", "sha256.txt"):
             sums = a
     return exe, sums
+
+
+def _pick_onedir_asset(release):
+    """选择 onedir 更新包（ClippyPet-vX-windows-dir.zip）；找不到返回 None。"""
+    for a in (release.get("assets") or []):
+        name = str(a.get("name") or "").lower()
+        if name.startswith("clippypet-") and name.endswith("-windows-dir.zip"):
+            return a
+    return None
 
 
 def _expected_sha256(sums_text, asset_name):
@@ -191,6 +245,18 @@ def _apply_mirror(url, mirror):
         if url.startswith(pre):
             return m + "/" + url
     return url
+
+
+def _download_candidates(url, mirror):
+    """官方 GitHub URL + 可选镜像前缀候选（镜像仅允许 http/https）。"""
+    urls = [url] if _is_allowed_update_url(url) else []
+    if not urls:
+        return []
+    mirrored = _apply_mirror(url, mirror)
+    if mirrored != url and mirrored not in urls and (
+            mirrored.startswith("https://") or mirrored.startswith("http://")):
+        urls.append(mirrored)
+    return urls
 
 
 def _notes_excerpt(body, limit=44):

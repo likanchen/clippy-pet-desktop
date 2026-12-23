@@ -3,10 +3,23 @@ line-length = 120
 target-version = "py310"
 
 [tool.ruff.lint]
-# 只保留语法级错误和未定义名称；历史代码的风格问题不强制
-select = ["E9", "F821", "F811"]
+# 语法级错误 + 未定义/未使用 + bugbear 常见缺陷（2026-12 质量门禁升级）
+select = ["E9", "F", "B"]
 ignore = []
 
 [tool.ruff.lint.per-file-ignores]
 "tests/*" = ["F821"]
 "make_release.py" = ["F821"]
+
+[tool.mypy]
+python_version = "3.10"
+check_untyped_defs = true
+ignore_missing_imports = true
+warn_unused_ignores = true
+files = [
+    "clippy_settings.py",
+    "clippy_ota.py",
+    "clippy_sound.py",
+    "clippy_update_helper.py",
+    "clippy_session.py",
+]

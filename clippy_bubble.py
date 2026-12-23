@@ -21,6 +21,57 @@ HOTKEY_ACTIONS = []
 DEFAULT_HOTKEYS = {}
 _h = {}
 
+# 气泡主题：classic（经典淡黄）/ dark（深色）/ light（浅色）
+BUBBLE_THEMES = {
+    "classic": {
+        "fill": (247, 247, 200), "border": (16, 16, 16),
+        "text": (16, 16, 16), "body_text": (26, 26, 26),
+        "title": (64, 64, 64), "muted": (128, 128, 128),
+        "input_fill": (255, 255, 255), "input_outline": (128, 128, 128),
+        "button_fill": (235, 235, 235), "button_outline": (90, 90, 90),
+        "button_shine": (255, 255, 255), "button_text": (16, 16, 16),
+        "tk_bg": "#F7F7C8", "tk_fg": "#111111", "error": "#B00020",
+        "entry_bg": "#FFFFFF", "entry_fg": "#111111",
+    },
+    "dark": {
+        "fill": (43, 45, 49), "border": (222, 226, 232),
+        "text": (238, 240, 243), "body_text": (232, 234, 238),
+        "title": (126, 200, 255), "muted": (158, 164, 172),
+        "input_fill": (62, 65, 70), "input_outline": (140, 144, 150),
+        "button_fill": (60, 64, 70), "button_outline": (150, 155, 162),
+        "button_shine": (104, 110, 118), "button_text": (240, 242, 245),
+        "tk_bg": "#2B2D31", "tk_fg": "#EEF0F3", "error": "#FF8A8A",
+        "entry_bg": "#3E4146", "entry_fg": "#F2F4F7",
+    },
+    "light": {
+        "fill": (248, 250, 252), "border": (40, 55, 75),
+        "text": (24, 32, 44), "body_text": (24, 32, 44),
+        "title": (24, 72, 140), "muted": (120, 134, 152),
+        "input_fill": (255, 255, 255), "input_outline": (130, 145, 165),
+        "button_fill": (230, 236, 244), "button_outline": (90, 110, 135),
+        "button_shine": (255, 255, 255), "button_text": (24, 32, 44),
+        "tk_bg": "#F8FAFC", "tk_fg": "#18202C", "error": "#B00020",
+        "entry_bg": "#FFFFFF", "entry_fg": "#18202C",
+    },
+}
+_theme_name = "classic"
+
+
+def set_bubble_theme(name):
+    """切换气泡主题（classic/dark/light）；返回生效名称。"""
+    global _theme_name
+    _theme_name = name if name in BUBBLE_THEMES else "classic"
+    return _theme_name
+
+
+def get_bubble_theme():
+    return _theme_name
+
+
+def _theme():
+    return BUBBLE_THEMES.get(_theme_name, BUBBLE_THEMES["classic"])
+
+
 def _hotkey_conflict(*a, **kw):
     return _h.get("conflict", lambda *a, **kw: None)(*a, **kw)
 
@@ -343,9 +394,13 @@ def _load_logic_font(size):
 
 def _draw_button(d, x1, y1, x2, y2, text, font):
     """Pillow 绘制 Windows 风格按钮（浅灰底 + 顶部高光 + 黑字）。"""
+    tpal = _theme()
     d.rounded_rectangle([x1, y1, x2, y2], radius=5,
-                        fill=(235, 235, 235), outline=(90, 90, 90), width=1)
-    d.line([(x1 + 3, y1 + 1), (x2 - 3, y1 + 1)], fill=(255, 255, 255))
+                        fill=tpal["button_fill"],
+                        outline=tpal["button_outline"],
+                        width=1)
+    d.line([(x1 + 3, y1 + 1), (x2 - 3, y1 + 1)],
+           fill=tpal["button_shine"])
     # 字体是已缩放的物理字号，bbox 也是物理像素；_ScaledDraw 会再乘 s，
     # 因此这里把 bbox 换算回逻辑单位，文字才能真正居中于按钮。
     s = getattr(d, "s", 1.0) or 1.0
@@ -353,7 +408,7 @@ def _draw_button(d, x1, y1, x2, y2, text, font):
     tw, th = (bbox[2] - bbox[0]) / s, (bbox[3] - bbox[1]) / s
     d.text(((x1 + x2) / 2 - tw / 2 - bbox[0] / s,
             (y1 + y2) / 2 - th / 2 - bbox[1] / s),
-           text, font=font, fill=(16, 16, 16))
+           text, font=font, fill=tpal["button_text"])
 
 
 def render_bubble_png(w, h, title, work_label, break_label,
@@ -363,8 +418,8 @@ def render_bubble_png(w, h, title, work_label, break_label,
     尾巴可朝下/上/左/右（tail_edge），tail_pos 为尾巴在对边上正对
     Clippy 中心的坐标。圆角外填充 MAGENTA 色键（窗口透明），
     单图层不透明 PNG——无 alpha 混色、无图层错位、无控件溢出。"""
-    CREAM = (247, 247, 200)   # 原版 Clippy 气泡经典淡黄底
-    BLACK = (16, 16, 16)
+    CREAM = _theme()["fill"]
+    BLACK = _theme()["text"]
     img = Image.new("RGB", (int(round(w * UI_SCALE)),
                             int(round(h * UI_SCALE))), MAGENTA)
     d = _ScaledDraw(img)
@@ -410,10 +465,10 @@ def render_bubble_png(w, h, title, work_label, break_label,
                fill=BLACK, anchor="lm")
     # 输入框白底（无边框 Entry 将叠放其上）
     d.rectangle([168 + dx + ox, 46 + oy, 242 + dx + ox, 72 + oy],
-                fill=(255, 255, 255), outline=(128, 128, 128))
+                fill=_theme()["input_fill"], outline=_theme()["input_outline"])
     if not single:
         d.rectangle([168 + dx + ox, 80 + oy, 242 + dx + ox, 106 + oy],
-                    fill=(255, 255, 255), outline=(128, 128, 128))
+                    fill=_theme()["input_fill"], outline=_theme()["input_outline"])
     # 按钮
     _draw_button(d, 72 + dx + ox, 112 + dy + oy,
                  138 + dx + ox, 140 + dy + oy, ok_text, f_btn)
@@ -434,8 +489,8 @@ def render_speech_png(w, h, body_w, body_h, title, lines, buttons,
     """整张渲染 Clippy 风格消息气泡：淡黄底圆角矩形 + 黑边 + 三角尾巴
     + 标题/关闭 ✕/多行正文/按钮。圆角外填充 MAGENTA 色键（窗口透明），
     单图层不透明 PNG。w/h 为窗口尺寸（含尾巴）。"""
-    CREAM = (247, 247, 200)   # 原版 Clippy 气泡经典淡黄底
-    BLACK = (16, 16, 16)
+    CREAM = _theme()["fill"]
+    BLACK = _theme()["text"]
     img = Image.new("RGB", (int(round(w * UI_SCALE)),
                             int(round(h * UI_SCALE))), MAGENTA)
     d = _ScaledDraw(img)
@@ -471,20 +526,20 @@ def render_speech_png(w, h, body_w, body_h, title, lines, buttons,
 
     # 标题 + 关闭 X（用线条绘制，避免字体缺字符显示方框）
     d.text((18 + ox, 14 + oy), title, font=f_title,
-           fill=accent if accent else (64, 64, 64))
+           fill=accent if accent else _theme()["title"])
     if accent:
         _tw = f_title_m.getlength(title)
         d.line([(18 + ox, 31 + oy), (18 + ox + _tw, 31 + oy)],
                fill=accent, width=2)
     cx0 = body_w - 22 + ox
     cy0 = 15 + oy
-    d.line([(cx0, cy0), (cx0 + 10, cy0 + 10)], fill=(128, 128, 128), width=1)
-    d.line([(cx0 + 10, cy0), (cx0, cy0 + 10)], fill=(128, 128, 128), width=1)
+    d.line([(cx0, cy0), (cx0 + 10, cy0 + 10)], fill=_theme()["muted"], width=1)
+    d.line([(cx0 + 10, cy0), (cx0, cy0 + 10)], fill=_theme()["muted"], width=1)
     # 正文（多行）
     y = 34 + oy
     line_h = max(16, f_text_m.getbbox("中")[3] + 5)
     for ln in lines:
-        d.text((18 + ox, y), ln, font=f_text, fill=(26, 26, 26))
+        d.text((18 + ox, y), ln, font=f_text, fill=_theme()["body_text"])
         y += line_h
     # 按钮（底部居中）
     if buttons:
@@ -619,8 +674,8 @@ def _menu_layout(sections, body_w=0):
 def render_menu_png(w, h, body_w, body_h, title, sections, close_label,
                     tail_edge, tail_pos, accent=None):
     """渲染设置气泡菜单（竖直列表）：与 SpeechBubble 同一套淡黄气泡+尾巴风格。"""
-    CREAM = (247, 247, 200)
-    BLACK = (16, 16, 16)
+    CREAM = _theme()["fill"]
+    BLACK = _theme()["text"]
     img = Image.new("RGB", (int(round(w * UI_SCALE)),
                             int(round(h * UI_SCALE))), MAGENTA)
     d = _ScaledDraw(img)
@@ -649,7 +704,7 @@ def render_menu_png(w, h, body_w, body_h, title, sections, close_label,
     d.line([tri[0], tri[1]], fill=CREAM, width=3)
     d.line([tri[0], tri[2]], fill=BLACK, width=2)
     d.line([tri[1], tri[2]], fill=BLACK, width=2)
-    title_color = accent if accent else (64, 64, 64)
+    title_color = accent if accent else _theme()["title"]
     d.text((18 + ox, 13 + oy), title, font=f_title, fill=title_color)
     if accent:
         tw = f_title_m.getlength(title)
@@ -657,19 +712,21 @@ def render_menu_png(w, h, body_w, body_h, title, sections, close_label,
                fill=accent, width=2)
     cx0 = body_w - 22 + ox
     cy0 = 15 + oy
-    d.line([(cx0, cy0), (cx0 + 10, cy0 + 10)], fill=(128, 128, 128), width=1)
-    d.line([(cx0 + 10, cy0), (cx0, cy0 + 10)], fill=(128, 128, 128), width=1)
+    d.line([(cx0, cy0), (cx0 + 10, cy0 + 10)], fill=_theme()["muted"], width=1)
+    d.line([(cx0 + 10, cy0), (cx0, cy0 + 10)], fill=_theme()["muted"], width=1)
     rows, _ = _menu_layout(sections, body_w)
     for kind, text, _key, y in rows:
         if kind == "header":
-            d.text((18 + ox, y + oy), text, font=f_head, fill=(96, 96, 96))
+            d.text((18 + ox, y + oy), text, font=f_head, fill=_theme()["muted"])
         elif kind == "item":
             x1, x2 = 14 + ox, body_w - 14 + ox
             y1, y2 = y + oy, y + oy + 24
+            _th = _theme()
             d.rounded_rectangle([x1, y1, x2, y2], radius=6,
-                                fill=(235, 235, 235), outline=(90, 90, 90),
-                                width=1)
-            d.line([(x1 + 3, y1 + 1), (x2 - 3, y1 + 1)], fill=(255, 255, 255))
+                                fill=_th["button_fill"],
+                                outline=_th["button_outline"], width=1)
+            d.line([(x1 + 3, y1 + 1), (x2 - 3, y1 + 1)],
+                   fill=_th["button_shine"])
             bb = d.textbbox((0, 0), text, font=f_item)
             # bbox 为物理像素，换算回逻辑坐标后再交给 _ScaledDraw 缩放
             th = (bb[3] - bb[1]) / s
@@ -783,8 +840,8 @@ class BubbleMenu(tk.Toplevel):
 def render_input_png(w, h, body_w, body_h, title, label, ok_text, cancel_text,
                      tail_edge, tail_pos, accent=None):
     """渲染气泡式单行文本输入对话框（镜像前缀等）。"""
-    CREAM = (247, 247, 200)
-    BLACK = (16, 16, 16)
+    CREAM = _theme()["fill"]
+    BLACK = _theme()["text"]
     img = Image.new("RGB", (int(round(w * UI_SCALE)),
                             int(round(h * UI_SCALE))), MAGENTA)
     d = _ScaledDraw(img)
@@ -810,7 +867,7 @@ def render_input_png(w, h, body_w, body_h, title, label, ok_text, cancel_text,
     d.line([tri[0], tri[1]], fill=CREAM, width=3)
     d.line([tri[0], tri[2]], fill=BLACK, width=2)
     d.line([tri[1], tri[2]], fill=BLACK, width=2)
-    title_color = accent if accent else (64, 64, 64)
+    title_color = accent if accent else _theme()["title"]
     d.text((18 + ox, 13 + oy), title, font=f_title, fill=title_color)
     if accent:
         tw = _load_logic_font(12).getlength(title)
@@ -818,11 +875,11 @@ def render_input_png(w, h, body_w, body_h, title, label, ok_text, cancel_text,
                fill=accent, width=2)
     cx0 = body_w - 28 + ox
     cy0 = 15 + oy
-    d.line([(cx0, cy0), (cx0 + 10, cy0 + 10)], fill=(128, 128, 128), width=1)
-    d.line([(cx0 + 10, cy0), (cx0, cy0 + 10)], fill=(128, 128, 128), width=1)
-    d.text((20 + ox, 45 + oy), label, font=f_body, fill=(26, 26, 26))
+    d.line([(cx0, cy0), (cx0 + 10, cy0 + 10)], fill=_theme()["muted"], width=1)
+    d.line([(cx0 + 10, cy0), (cx0, cy0 + 10)], fill=_theme()["muted"], width=1)
+    d.text((20 + ox, 45 + oy), label, font=f_body, fill=_theme()["body_text"])
     d.rectangle([20 + ox, 64 + oy, body_w - 20 + ox, 92 + oy],
-                fill=(255, 255, 255), outline=(128, 128, 128))
+                fill=_theme()["input_fill"], outline=_theme()["input_outline"])
     x0 = body_w // 2 - 76 + ox
     by0 = body_h - 36 + oy
     _draw_button(d, x0, by0, x0 + 68, by0 + 24, ok_text, f_btn)
@@ -871,7 +928,9 @@ class BubbleInput(tk.Toplevel):
                         int(round(H * UI_SCALE)) // 2, image=self._photo)
         self.var = tk.StringVar(value=value or "")
         ent = tk.Entry(self, textvariable=self.var, bd=0, relief="flat",
-                       bg="#FFFFFF", highlightthickness=0, fg="#111111",
+                       bg=_theme()["entry_bg"],
+                       highlightthickness=0, fg=_theme()["entry_fg"],
+                       insertbackground=_theme()["entry_fg"],
                        font=("Microsoft YaHei UI", 10))
         cv.create_window(int((22 + ox) * UI_SCALE),
                          int((66 + oy) * UI_SCALE), anchor="nw",
@@ -962,8 +1021,8 @@ def render_hotkeys_png(w, h, body_w, body_h, title, actions, labels,
                        combos, status, reset_text, close_text, edit_text,
                        tail_edge, tail_pos, accent=None):
     """渲染快捷键设置气泡：与消息/设置气泡同一套淡黄风格 + 尾巴。"""
-    CREAM = (247, 247, 200)
-    BLACK = (16, 16, 16)
+    CREAM = _theme()["fill"]
+    BLACK = _theme()["text"]
     img = Image.new("RGB", (int(round(w * UI_SCALE)),
                             int(round(h * UI_SCALE))), MAGENTA)
     d = _ScaledDraw(img)
@@ -989,7 +1048,7 @@ def render_hotkeys_png(w, h, body_w, body_h, title, actions, labels,
     d.line([tri[0], tri[1]], fill=CREAM, width=3)
     d.line([tri[0], tri[2]], fill=BLACK, width=2)
     d.line([tri[1], tri[2]], fill=BLACK, width=2)
-    color = accent if accent else (64, 64, 64)
+    color = accent if accent else _theme()["title"]
     d.text((18 + ox, 13 + oy), title, font=f_title, fill=color)
     if accent:
         tw = _load_logic_font(12).getlength(title)
@@ -997,17 +1056,17 @@ def render_hotkeys_png(w, h, body_w, body_h, title, actions, labels,
                fill=accent, width=2)
     cx0 = body_w - 28 + ox
     cy0 = 14 + oy
-    d.line([(cx0, cy0), (cx0 + 10, cy0 + 10)], fill=(128, 128, 128), width=1)
-    d.line([(cx0 + 10, cy0), (cx0, cy0 + 10)], fill=(128, 128, 128), width=1)
+    d.line([(cx0, cy0), (cx0 + 10, cy0 + 10)], fill=_theme()["muted"], width=1)
+    d.line([(cx0 + 10, cy0), (cx0, cy0 + 10)], fill=_theme()["muted"], width=1)
     _bw, _bh, rows, edits, reset, close = _hotkey_layout(actions, labels)
-    for (action, y), rect in zip(rows, edits):
+    for (action, y), rect in zip(rows, edits, strict=False):
         d.text((18 + ox, y + oy), labels.get(action, action),
                font=f_body, fill=BLACK)
         _draw_button(d, rect[0] + ox, rect[1] + oy,
                      rect[2] + ox, rect[3] + oy, edit_text, f_btn)
     if status:
         d.text((18 + ox, HOTKEY_STATUS_Y + oy), status,
-               font=f_body, fill=(176, 0, 32))
+               font=f_body, fill=_theme()["error"])
     _draw_button(d, reset[0] + ox, reset[1] + oy,
                  reset[2] + ox, reset[3] + oy, reset_text, f_btn)
     _draw_button(d, close[0] + ox, close[1] + oy,
@@ -1065,7 +1124,7 @@ class BubbleHotkeys(tk.Toplevel):
         # 动态文字：快捷键组合 + 状态，用 Tk Label 叠在渲染气泡上
         self._combo_labels = {}
         for action, y in rows:
-            lbl = tk.Label(self, text="", bg="#F7F7C8", fg="#111111",
+            lbl = tk.Label(self, text="", bg=_theme()["tk_bg"], fg=_theme()["tk_fg"],
                            bd=0, padx=0, pady=0, highlightthickness=0,
                            anchor="w",
                            font=("Consolas", 10))
@@ -1074,8 +1133,9 @@ class BubbleHotkeys(tk.Toplevel):
                              width=int(round(132 * UI_SCALE)), window=lbl)
             self._combo_labels[action] = lbl
         self._status = tk.StringVar(value="")
-        st = tk.Label(self, textvariable=self._status, bg="#F7F7C8",
-                      fg="#B00020", bd=0, padx=0, pady=0,
+        st = tk.Label(self, textvariable=self._status,
+                      bg=_theme()["tk_bg"], fg=_theme()["error"],
+                      bd=0, padx=0, pady=0,
                       highlightthickness=0, anchor="w")
         cv.create_window(int((18 + ox) * UI_SCALE),
                          int((HOTKEY_STATUS_Y + oy) * UI_SCALE),
@@ -1085,7 +1145,7 @@ class BubbleHotkeys(tk.Toplevel):
         shift = lambda r: (r[0] + ox, r[1] + oy, r[2] + ox, r[3] + oy)
         self._hits = [(tuple(int(v * UI_SCALE) for v in shift(r)),
                        "edit:" + a)
-                      for (a, _y), r in zip(rows, edits)]
+                      for (a, _y), r in zip(rows, edits, strict=False)]
         self._hits += [(tuple(int(v * UI_SCALE) for v in shift(reset)), "reset"),
                        (tuple(int(v * UI_SCALE) for v in shift(close)), "close")]
         self._close_rect = (int((body_w - 36 + ox) * UI_SCALE),
@@ -1249,7 +1309,9 @@ class SettingsDialog(tk.Toplevel):
             entries.append((self.brk_var, 93 + oy))
         for var, y in entries:
             e = tk.Entry(self, textvariable=var, width=4, justify="center",
-                         bd=0, relief="flat", bg="#FFFFFF",
+                         bd=0, relief="flat", bg=_theme()["entry_bg"],
+                         fg=_theme()["entry_fg"],
+                         insertbackground=_theme()["entry_fg"],
                          highlightthickness=0,
                          font=("Microsoft YaHei UI", 10))
             self._widgets.append(e)

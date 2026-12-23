@@ -44,7 +44,9 @@ def package(version, base=None, dist_dir=None):
             for f in sorted(anim.parent.rglob("*")):
                 if f.is_file():
                     z.write(f, sid + "/" + str(f.relative_to(anim.parent)).replace("\\", "/"))
-    assets = [exe, exezip] + ([dirzip] if dirzip else [])
+    setup = dist / ("ClippyPet-v%s-setup.exe" % v)
+    assets = [exe, exezip] + ([dirzip] if dirzip else []) + \
+        ([setup] if setup.exists() else [])
     assets += sorted(dist.glob("ClippyPet-skin-*.zip"))
     lines = ["%s  %s" % (sha256(p), p.name) for p in assets]
     sums = dist / "SHA256SUMS.txt"

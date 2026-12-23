@@ -1,0 +1,25 @@
+# yaml-language-server: $schema=https://aka.ms/winget-manifest.installer.1.6.0.schema.json
+PackageIdentifier: likanchen.ClippyPet
+PackageVersion: 0.2.19
+InstallerType: inno
+Scope: user
+InstallModes:
+  - interactive
+  - silent
+  - silentWithProgress
+InstallerSwitches:
+  Silent: /VERYSILENT /SUPPRESSMSGBOXES /NORESTART
+  SilentWithProgress: /SILENT /SUPPRESSMSGBOXES /NORESTART
+UpgradeBehavior: install
+AppsAndFeaturesEntries:
+  - DisplayName: ClippyPet
+    Publisher: likanchen
+    DisplayVersion: 0.2.19
+    ProductCode: '{8F5D2E7A-3C7B-4D1A-9F2E-5B7C9D1E3F4A}_is1'
+Installers:
+  - Architecture: x64
+    InstallerUrl: https://github.com/likanchen/clippy-pet-desktop/releases/download/v0.2.19/ClippyPet-v0.2.19-setup.exe
+    InstallerSha256: A70635B171B490F2FC8243AD34FF7398F40BC38E1F91AEC41E6E89BD335F9F83
+    ProductCode: '{8F5D2E7A-3C7B-4D1A-9F2E-5B7C9D1E3F4A}_is1'
+ManifestType: installer
+ManifestVersion: 1.6.0

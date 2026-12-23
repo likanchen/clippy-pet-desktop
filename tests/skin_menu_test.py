@@ -22,7 +22,7 @@ for sid, label in cp.SKINS:
     pet.root.update()
     assert pet.skin == sid, (sid, pet.skin)
     items = pet._perform_items_for_skin()
-    for tkey, sem in items:
+    for _tkey, sem in items:
         assert pet.act.get(sem), (sid, sem, "动作无真实动画")
     counts[sid] = len(items)
     print("%-8s %-10s 动作数=%d" % (sid, label, len(items)))

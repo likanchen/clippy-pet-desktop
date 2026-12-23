@@ -1,0 +1,22 @@
+{
+  "greet_msgs": [
+    "Hi there! Remember to stay hydrated today~",
+    "Hello! Your desktop buddy is ready when you are.",
+    "Welcome back. Ready to focus?"
+  ],
+  "water_tips": [
+    "Time for a sip of water — and a look out the window~",
+    "Grab a glass of water and stretch your shoulders!",
+    "Hydration check: drink some water~"
+  ],
+  "ex_tips": [
+    "Stand up, walk a few steps and stretch!",
+    "Sitting too long? Try a few squats or shoulder rolls~",
+    "Take 2 minutes to move around and get the blood flowing."
+  ],
+  "eye_tips": [
+    "20-20-20: look 20 feet away for 20 seconds~",
+    "Blink and roll your eyes to give them a break.",
+    "Gaze into the distance for 20 seconds and relax."
+  ]
+}

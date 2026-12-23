@@ -2,6 +2,40 @@
 
 Clippy 桌面宠物（likanchen/clippy-pet-desktop）发布记录。
 
+## [v0.2.19] — 2026-12-23（S/M 优化全量 + 日程/待办/健康/动作热键/主题/台词包/安装器）
+
+### S 级优化
+- **S1 测试提速**：`clippy_update_helper.write_update_helper` 的等待/重试参数可注入（`wait_poll` / `launch_grace` / `launch_retry` / `explorer_fallback`），默认值保持生产行为；`tests/test_helper_sim.py` 通过 `FAST` 参数 + 精确清理把全量 168 项测试从约 64 s 降到约 20 s（含新测试后 204 项约 22 s）。
+- **S2 托盘隐藏暂停动画**：`_step` 在 `_tray_hidden` 或锁屏时直接返回；托盘重新显示/唤醒后 `_resume_after_unhide` 自动续播或回到待机。
+- **S3 日志与诊断导出**：在既有 1 MiB 轮转（`pet_diag.log` → `.1`）基础上新增「导出诊断信息…」：zip 内含版本/平台/路径/DPI、脱敏设置（提醒历史剔除、自定义提示音只留文件名、镜像 URL 去凭据）与诊断日志。
+- **S4 皮肤失败关闭 + 镜像/重试**：下载必须带预期 SHA256（asset digest 优先，其次 `SHA256SUMS.txt`，缺失即报错）；哈希不符清除坏文件重下一次；下载与校验文件均支持镜像回退。
+- **S5 更新检查 ETag/镜像/缓存**：`_fetch_release_latest` 记忆 ETag，请求带 `If-None-Match`，304 复用内存缓存；直连失败回退 `<mirror>/<api-url>`；全部失败直接报错，不回退过期缓存。
+
+### M 级优化
+- **M6 继续拆分主文件**：新增 `clippy_reminders.py`（提醒/番茄钟/健康/护眼/日程/待办约 590 行）、`clippy_actions.py`（动作热键约 290 行）、`clippy_session.py`（锁屏/唤醒监听约 180 行）、`clippy_menu.py`（右键菜单约 270 行）；主文件从 5000+ 行降回约 4800 行，旧入口以薄包装/导出保持兼容。
+- **M7 视觉回归**：新增 `tests/visual_regression.py`，覆盖 1.0x / 1.25x / 1.5x / 2.0x 的消息气泡、设置气泡、右键菜单、文本输入、快捷键气泡及深色/浅色主题（共 22 张基线）；CI 与 Release 均执行。
+- **M8 OTA 端到端自测**：新增 `tests/ota_e2e.py`，在真实打包 exe 上验证 onefile 版本化升级成功、原地覆盖失败回滚（恢复旧 exe + 写 `update_failed.txt` + 清锁）与 onedir 就地更新；CI/Release 接入。
+- **M9 onedir 就地更新**：目录版不再只是提示下载页：下载 `-windows-dir.zip` → 强制哈希校验 → 安全解压（防 Zip Slip）→ `clippy_update_helper.write_dir_update_helper` 等待旧进程退出、备份旧 exe/`_internal`、robocopy 新文件、启动校验；成功清理旧版与旧备份，失败回滚并写失败标记/清锁。已用真实 onedir 构建 E2E 验证。
+- **M10 会话事件恢复**：新增 Win32 `SessionListener`（message-only 窗口 + `WTSRegisterSessionNotification` / `RegisterSuspendResumeNotification`）；锁屏/挂起暂停提醒与渲染，恢复后按实际挂起时长顺延 `pomo_end_ts`、重启番茄钟、重排全部提醒、刷新 DPI/全屏检测并续播动画；启动/退出清理监听线程。
+- **M11 质量门禁**：ruff 规则升级为 `E9 + F + B` 并覆盖全部运行/构建脚本；新增 mypy 配置与依赖，对 5 个纯逻辑模块（设置/OTA/提示音/更新辅助/会话）严格检查；新增 Dependabot（pip + GitHub Actions）；CI/Release 接入 `mypy`。
+
+### 新功能（路线图 1/2/4/5/6/8）
+- **定时日程（1）**：每日/工作日/周末提醒，时间 `HH:MM` + 文案，最多 20 条；逐条开关/删除/清空；安静时段与 DND 期间静默顺延；跨午夜正确计算下一次触发。
+- **待办清单（2）**：添加（最多 50 条）、完成/重新打开、清除已完成、清空、查看；完成播放开心动画；`待办` 与日程均可在菜单中直接操作并持久化。
+- **自定义动作热键（4）**：8 类动作（番茄钟开关、提示音开关、DND 开关、截图、锁屏、打开网址、打开程序/文件、运行脚本）；独立热键映射与气泡配置；修饰键必填、与动画热键冲突检测；URL/本地文件/脚本扩展名校验与二次提示；未配置目标不执行。详见 `docs/action-hotkeys.md`。
+- **健康模式与护眼（5）**：一键开启「喝水 45 分 + 锻炼 60 分 + 护眼 20 分」；护眼 20-20-20 提醒（20/30/45/60 分钟可选，支持稍后提醒），可单独开关。
+- **安装程序与 winget（6）**：新增 `packaging/clippy_pet.iss` 与 `make_installer.py`（Inno Setup 6，每用户安装到 `%LOCALAPPDATA%\Programs\ClippyPet`，可选开机自启/桌面快捷方式，卸载清理快捷方式与自启）；新增 `make_winget_manifest.py` 生成三份清单并通过本地 `winget validate`；`packaging/winget/README.md` 说明上架 PR 流程（**未自动向上游提交**，需维护者从自己的 fork 发起 PR）。本次实测静默安装/卸载、开机自启注册与清理均正常。
+- **台词包与气泡主题（8）**：`phrases_<lang>.json`（打招呼/喝水/锻炼/护眼列表，用户数据目录优先，文件/未知键/非法值忽略，最多 50 条）；右键「重载台词包」；主题 `classic`/`dark`/`light` 覆盖全部气泡、输入框、快捷键窗口与菜单；`docs/phrases.md` 与示例 JSON。
+
+### 验证
+- `python -m unittest discover -s tests`：**204 项全部通过**（新增 `tests/test_v0219.py` 36 项：设置校验、日程时间计算与触发、健康/护眼、待办、动作热键、主题/台词/诊断、会话事件、皮肤校验/重试、ETag/镜像、目录更新辅助成功与回滚）。
+- `ruff check`（E9/F/B，运行+构建脚本）通过；`mypy`（5 个纯逻辑模块）通过。
+- 真实 Tk：`tests/smoke_test.py`、`tests/run_legacy_ui.py`（13 个脚本，含 `new_features_ui.py`：真实锁屏消息、健康模式、日程、待办、主题、台词重载、脚本动作、输入气泡、诊断导出、监听线程退出）全部通过。
+- 视觉回归：22 张基线在 1x–2x 与三主题下生成并比对通过。
+- 打包与更新：真实 onefile/onedir OTA E2E 通过；Inno Setup 安装/卸载与注册表/快捷方式实测通过；winget 清单 `winget validate` 通过。
+- CI/Release workflow 已更新：新增模块 ruff、mypy、视觉回归、OTA E2E、Inno Setup 安装与安装器构建、winget 清单生成、SHA256SUMS/上传资产包含 setup.exe。
+- **未完成/限制**：winget 尚未提交至 `microsoft/winget-pkgs`（需用户 fork 并 PR）；项目未附 LICENSE 文件，winget 清单暂用 `License: Proprietary`；无代码签名证书时 Windows 仍可能提示 SmartScreen。
+
 ## [v0.2.18] — 2026-12-22（P0–P2 收尾 + 音量/提示音/提醒历史等体验迭代）
 
 ### 安全与正确性（P0）

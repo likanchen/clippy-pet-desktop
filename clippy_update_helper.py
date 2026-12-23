@@ -7,7 +7,10 @@ def write_update_helper(staged, target, *, stage_dir, app_version,
                         autostart_key, autostart_name_default,
                         old_pid=None, new_target=None,
                         autostart=False, cleanup=(),
-                        autostart_name=None):
+                        autostart_name=None,
+                        wait_poll=2, copy_retry=3,
+                        launch_grace=8, launch_retry=8,
+                        explorer_fallback=True):
     """写「等旧进程退出→放新 exe→重启（带兜底）」辅助脚本，返回其路径。
     target=正在运行的旧 exe；new_target=新 exe 路径（默认原地覆盖 target）。
     版本命名 exe 升级时 new_target 为新版本文件名：验证新进程存活后删除旧
@@ -33,7 +36,7 @@ def write_update_helper(staged, target, *, stage_dir, app_version,
             + old_base
             + '" 2^>nul ^| find /c /v ""\') do set cnt=%%a',
             'if "%cnt%"=="0" goto wait_done',
-            "ping -n 2 127.0.0.1 >nul",
+            "ping -n %d 127.0.0.1 >nul" % max(1, int(wait_poll)),
             "set /a n+=1",
             "if %n% lss 15 goto wait",
             ":wait_done",
@@ -69,7 +72,7 @@ def write_update_helper(staged, target, *, stage_dir, app_version,
         'del /q "%s"' % lock,
         "exit /b",
         ":copy_wait",
-        "ping -n 3 127.0.0.1 >nul",
+        "ping -n %d 127.0.0.1 >nul" % max(1, int(copy_retry)),
         "goto copy",
         ":copied",
         'del /q "%s"' % staged,
@@ -113,12 +116,12 @@ def write_update_helper(staged, target, *, stage_dir, app_version,
             *backup_lines,
             *copy_block,
             'start "" "%s"' % new_target,
-            "ping -n 8 127.0.0.1 >nul",
+            "ping -n %d 127.0.0.1 >nul" % max(1, int(launch_grace)),
             'tasklist /FI "IMAGENAME eq %s" 2>nul | find "%s" >nul'
             % (new_base, new_base),
             "if not errorlevel 1 goto ok",
-            'explorer.exe "%s"' % new_target,
-            "ping -n 8 127.0.0.1 >nul",
+            *( ['explorer.exe "%s"' % new_target] if explorer_fallback else [] ),
+            "ping -n %d 127.0.0.1 >nul" % max(1, int(launch_retry)),
             'tasklist /FI "IMAGENAME eq %s" 2>nul | find "%s" >nul'
             % (new_base, new_base),
             "if not errorlevel 1 goto ok",
@@ -132,4 +135,120 @@ def write_update_helper(staged, target, *, stage_dir, app_version,
             'del /q "%s"' % lock,
             "exit /b",
         ]) + "\r\n")
+    return helper
+
+
+def write_dir_update_helper(staged_dir, app_dir, old_exe, new_exe, *,
+                            stage_dir, app_version, autostart_key,
+                            autostart_name_default, old_pid=None,
+                            autostart=False, autostart_name=None,
+                            wait_poll=2, launch_grace=8, launch_retry=8,
+                            explorer_fallback=True):
+    """写 onedir 就地更新辅助脚本：等旧进程退出 → 备份旧 exe/_internal →
+    robocopy 新目录 → 启动新 exe 校验 → 成功清理旧版，失败回滚旧版并写 marker。
+    staged_dir 为解压后的新版本目录（含新 exe 与 _internal）。"""
+    os.makedirs(stage_dir, exist_ok=True)
+    helper = os.path.join(stage_dir, "install_update_dir.cmd")
+    fail_marker = os.path.join(stage_dir, "update_failed.txt")
+    log_path = os.path.join(stage_dir, "install.log")
+    lock = os.path.join(stage_dir, "install.lock")
+    old_base = os.path.basename(old_exe)
+    new_base = os.path.basename(new_exe)
+    internal_dir = os.path.join(app_dir, "_internal")
+    internal_bak = os.path.join(app_dir, "_internal.bak")
+    old_bak = old_exe + ".bak"
+    wait_block = []
+    if old_pid:
+        wait_block = [
+            "set /a n=0",
+            ":wait",
+            "set cnt=0",
+            'for /f %%a in (\'tasklist /NH /FI "IMAGENAME eq '
+            + old_base + '" 2^>nul ^| find /c /v ""\') do set cnt=%%a',
+            'if "%cnt%"=="0" goto wait_done',
+            "ping -n %d 127.0.0.1 >nul" % max(1, int(wait_poll)),
+            "set /a n+=1",
+            "if %n% lss 15 goto wait",
+            ":wait_done",
+        ]
+    explorer_lines = []
+    if explorer_fallback:
+        explorer_lines = [
+            'explorer.exe "%s"' % new_exe,
+            "ping -n %d 127.0.0.1 >nul" % max(1, int(launch_retry)),
+            'tasklist /FI "IMAGENAME eq %s" 2>nul | find "%s" >nul'
+            % (new_base, new_base),
+            "if not errorlevel 1 goto ok",
+        ]
+    lines = [
+        "@echo off",
+        # 清理 PyInstaller 继承环境，避免新进程误认旧解包目录
+        'set "_PYI_APPLICATION_HOME_DIR="',
+        'set "_PYI_PARENT_PROCESS_LEVEL="',
+        'set "_PYI_ARCHIVE_FILE="',
+        'set "_PYI_SPLASH_IPC="',
+        'set "_MEIPASS="',
+        'set "_MEIPASS2="',
+        'if exist "%s" exit /b' % lock,
+        'echo %%RANDOM%% > "%s"' % lock,
+        '> "%s" echo dir-helper start ver=%s' % (log_path, app_version),
+        *wait_block,
+        'if exist "%s" del /q "%s" >nul 2>nul' % (old_bak, old_bak),
+        'if exist "%s" move /y "%s" "%s" >nul 2>nul'
+        % (old_exe, old_exe, old_bak),
+        'if exist "%s" rmdir /s /q "%s" >nul 2>nul' % (internal_bak, internal_bak),
+        'if exist "%s" move /y "%s" "%s" >nul 2>nul'
+        % (internal_dir, internal_dir, internal_bak),
+        'robocopy "%s" "%s" /E /MOVE /NFL /NDL /NJH /NJS /NP /R:3 /W:2 >nul'
+        % (staged_dir, app_dir),
+        "if errorlevel 8 goto fail_copy",
+        'start "" "%s"' % new_exe,
+        "ping -n %d 127.0.0.1 >nul" % max(1, int(launch_grace)),
+        'tasklist /FI "IMAGENAME eq %s" 2>nul | find "%s" >nul'
+        % (new_base, new_base),
+        "if not errorlevel 1 goto ok",
+        *explorer_lines,
+        '>> "%s" echo new process not found, restoring old version' % log_path,
+        "goto fail",
+        ":ok",
+    ]
+    if autostart:
+        lines.append(
+            'reg add "HKCU\\%s" /v %s /t REG_SZ /d "\\"%s\\"" /f >nul 2>nul'
+            % (autostart_key, autostart_name or autostart_name_default,
+               new_exe))
+    lines += [
+        'if exist "%s" del /q "%s" >nul 2>nul' % (old_bak, old_bak),
+        'if exist "%s" rmdir /s /q "%s" >nul 2>nul' % (internal_bak, internal_bak),
+    ]
+    if os.path.normcase(os.path.abspath(old_exe)) != os.path.normcase(
+            os.path.abspath(new_exe)):
+        lines.append('if exist "%s" del /q "%s" >nul 2>nul' % (old_exe, old_exe))
+    lines += [
+        'if exist "%s" rmdir /s /q "%s" >nul 2>nul' % (staged_dir, staged_dir),
+        '>> "%s" echo new process started OK' % log_path,
+        'del /q "%s"' % lock,
+        "exit /b",
+        ":fail_copy",
+        '>> "%s" echo copy FAILED' % log_path,
+        ":fail",
+        'if exist "%s" rmdir /s /q "%s" >nul 2>nul' % (internal_dir, internal_dir),
+    ]
+    if os.path.normcase(os.path.abspath(old_exe)) != os.path.normcase(
+            os.path.abspath(new_exe)):
+        lines.append('if exist "%s" del /q "%s" >nul 2>nul' % (new_exe, new_exe))
+    else:
+        lines.append('if exist "%s" del /q "%s" >nul 2>nul' % (new_exe, new_exe))
+    lines += [
+        'if exist "%s" move /y "%s" "%s" >nul 2>nul'
+        % (internal_bak, internal_bak, internal_dir),
+        'if exist "%s" move /y "%s" "%s" >nul 2>nul'
+        % (old_bak, old_bak, old_exe),
+        'start "" "%s"' % old_exe,
+        'echo %s > "%s"' % (app_version, fail_marker),
+        'del /q "%s"' % lock,
+        "exit /b",
+    ]
+    with open(helper, "w", encoding="mbcs", errors="replace") as f:
+        f.write("\r\n".join(lines) + "\r\n")
     return helper

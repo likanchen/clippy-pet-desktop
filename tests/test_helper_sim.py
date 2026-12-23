@@ -15,14 +15,18 @@ import clippy_pet as cp
 
 WHOAMI = os.path.join(os.environ.get("SystemRoot", r"C:\Windows"),
                       "System32", "whoami.exe")
+# 测试用缩短 cmd 内部等待（生产默认 2/3/8/8 秒）；whoami/cmd 在 1 秒宽限内即可判定
+FAST = dict(wait_poll=1, copy_retry=1, launch_grace=2, launch_retry=2)
 
 
 @unittest.skipUnless(sys.platform == "win32", "Windows cmd only")
 class HelperSimTests(unittest.TestCase):
     @staticmethod
-    def _helper(td, staged, target, pid=None):
+    def _helper(td, staged, target, pid=None, explorer=True):
         with mock.patch.object(cp, "UPDATE_STAGE_DIR", td):
-            return cp._write_update_helper(staged, target, old_pid=pid)
+            return cp._write_update_helper(
+                staged, target, old_pid=pid, **FAST,
+                explorer_fallback=explorer)
 
     @staticmethod
     def _whoami_copy(td, name):
@@ -100,7 +104,8 @@ class HelperSimTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as td:
             staged = self._whoami_copy(td, "s.exe")
             target = os.path.join(td, "t.exe")
-            h = self._helper(td, staged, target)   # 无 old_pid：跳过等待
+            h = self._helper(td, staged, target,
+                             explorer=False)   # 无 old_pid：跳过等待
             proc = subprocess.Popen(["cmd", "/c", h])
             proc.wait(60)
             self.assertTrue(os.path.exists(target), "copy step failed")
@@ -111,6 +116,10 @@ class HelperSimTests(unittest.TestCase):
             self.assertFalse(os.path.exists(
                 os.path.join(td, "install.lock")),
                 "lock not cleaned up")
+            # 快速模式下 helper 回退启动的 whoami 拷贝可能仍在退出中，清理前收尾
+            subprocess.run(["taskkill", "/F", "/IM", os.path.basename(target)],
+                           capture_output=True)
+            time.sleep(0.5)
 
     def test_success_cleans_old_exes_updates_autostart(self):
         # 新 exe = cmd.exe 拷贝（带控制台会一直活着）：成功后旧版本/历史 exe
@@ -139,7 +148,7 @@ class HelperSimTests(unittest.TestCase):
                 with mock.patch.object(cp, "UPDATE_STAGE_DIR", td):
                     h = cp._write_update_helper(
                         staged, old, new_target=new, autostart=True,
-                        cleanup=[old, older], autostart_name=name)
+                        cleanup=[old, older], autostart_name=name, **FAST)
                 p = subprocess.Popen(["cmd", "/c", h])
                 p.wait(60)
                 self.assertFalse(os.path.exists(old), "old exe kept")

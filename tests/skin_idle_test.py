@@ -11,7 +11,7 @@ cp.SETTINGS_FILE = os.path.join(tempfile.mkdtemp(), "si.json")
 pet = cp.ClippyPet()
 pet.root.update()
 
-for sid, label in cp.SKINS:
+for sid, _label in cp.SKINS:
     pet._set_skin(sid)
     # 步进完成换肤过渡：goodbye → 切换 → greet → 主待机
     for _ in range(600):

@@ -32,11 +32,19 @@ import clippy_ota
 import clippy_settings as _settings
 import clippy_update_helper as _update_helper
 import clippy_sound as _sound
+import clippy_session as _session
+import clippy_menu as _menu
+from clippy_reminders import (ReminderMixin, _in_quiet_range,
+                             _quiet_seconds_left, next_schedule_occurrence)
+from clippy_actions import (ActionHotkeyMixin, ACTION_HOTKEY_ACTIONS,
+                            ACTION_TARGET_ACTIONS, validate_action_target,
+                            script_command)
 from clippy_ota import (_parse_version, _is_newer, _short_err, _fetch_release_latest,
                         _pick_update_assets, _expected_sha256, _expected_digest,
                         _is_allowed_update_url, _sha256_of, _download_to,
                         _apply_mirror, _notes_excerpt, _release_notes_text,
-                        _classify_update_error)
+                        _classify_update_error, _download_candidates,
+                        _pick_onedir_asset)
 
 from clippy_win import (_set_dpi_awareness, _virtual_screen,
                         _clean_child_env, _mei_pid_candidates,
@@ -62,6 +70,9 @@ __all__ = [
     "render_input_png", "BubbleInput", "render_hotkeys_png", "BubbleHotkeys",
     "_hotkey_layout", "_FONT_CACHE", "SettingsDialog",
     "_parse_version", "_notes_excerpt", "urllib",
+    "_in_quiet_range", "_quiet_seconds_left", "next_schedule_occurrence",
+    "validate_action_target", "script_command",
+    "ACTION_HOTKEY_ACTIONS", "ACTION_TARGET_ACTIONS",
 ]
 
 # ---------------- 配置 ----------------
@@ -150,7 +161,7 @@ DEFAULT_SETTINGS_FILE = os.path.join(USER_DATA_DIR, "settings.json")
 LEGACY_SETTINGS_FILE = DEFAULT_SETTINGS_FILE
 
 # ---------------- OTA 更新（GitHub Releases） ----------------
-APP_VERSION = "0.2.18"
+APP_VERSION = "0.2.19"
 clippy_ota.USER_AGENT = "ClippyPet/%s" % APP_VERSION
 GITHUB_REPO = "likanchen/clippy-pet-desktop"
 GITHUB_API_LATEST = "https://api.github.com/repos/%s/releases/latest" % GITHUB_REPO
@@ -211,13 +222,17 @@ SOUND_TONES = {
 SOUND_KEYS = (SOUND_BELL,) + tuple(SOUND_TONES)   # 顺序即菜单顺序
 SOUND_DEFAULT = SOUND_BELL
 
+_menu.configure(tk=tk, menu_font=_menu_font, skins=SKINS,
+                zoom_steps=ZOOM_STEPS, sound_keys=SOUND_KEYS)
+
 
 def _validate_settings(data):
     """Normalize external JSON before any values reach Tk or timers."""
     return _settings.validate_settings(
         data, skins=SKINS, zoom_steps=ZOOM_STEPS, sound_keys=SOUND_KEYS,
         default_hotkeys=DEFAULT_HOTKEYS, hk_mod_keys=HK_MOD_KEYS,
-        key_vk=ClippyPet._key_vk)
+        key_vk=ClippyPet._key_vk,
+        action_hotkeys=ACTION_HOTKEY_ACTIONS)
 
 
 def _load_settings():
@@ -265,6 +280,75 @@ def _diag(msg):
                 f.write(line)
         except Exception:
             pass
+
+
+def _diag_redacted_settings():
+    """读取当前设置并脱敏：去提醒历史、自定义音只留文件名、镜像去凭据。"""
+    try:
+        with open(SETTINGS_FILE, encoding="utf-8") as f:
+            data = json.load(f)
+    except Exception:
+        data = {}
+    if not isinstance(data, dict):
+        data = {}
+    out = dict(data)
+    out.pop("history", None)
+    cs = out.get("custom_sound")
+    if isinstance(cs, str) and cs:
+        out["custom_sound"] = os.path.basename(cs)
+    mir = out.get("update_mirror")
+    if isinstance(mir, str) and mir:
+        try:
+            from urllib.parse import urlsplit, urlunsplit
+            u = urlsplit(mir)
+            if u.username or u.password:
+                host = u.hostname or ""
+                if u.port:
+                    host += ":%d" % u.port
+                out["update_mirror"] = urlunsplit(
+                    (u.scheme, host, u.path, "", ""))
+        except Exception:
+            pass
+    return out
+
+
+def export_diagnostics_zip(target):
+    """打包诊断日志 + 脱敏设置 + 环境信息到 zip；返回 target。"""
+    info = [
+        "version=%s" % APP_VERSION,
+        "frozen=%s" % bool(getattr(sys, "frozen", False)),
+        "platform=%s" % sys.platform,
+        "python=%s" % sys.version.replace("\n", " "),
+        "exe=%s" % (sys.executable if getattr(sys, "frozen", False)
+                    else __file__),
+        "app_dir=%s" % APP_DIR,
+        "user_data=%s" % USER_DATA_DIR,
+        "timestamp=%s" % time.strftime("%Y-%m-%d %H:%M:%S"),
+        "dpi_scale=%.2f" % UI_SCALE,
+    ]
+    try:
+        vx, vy, sw, sh = _virtual_screen()
+        info.append("virtual_screen=%d,%d %dx%d" % (vx, vy, sw, sh))
+    except Exception:
+        pass
+    os.makedirs(os.path.dirname(os.path.abspath(target)), exist_ok=True)
+    with zipfile.ZipFile(target, "w", zipfile.ZIP_DEFLATED) as z:
+        z.writestr("info.txt", "\n".join(info) + "\n")
+        z.writestr("settings.redacted.json",
+                   json.dumps(_diag_redacted_settings(), ensure_ascii=False,
+                              indent=2))
+        seen = set()
+        for base in _diag_paths():
+            for p in (base, base + ".1"):
+                name = os.path.basename(p)
+                if name in seen or not os.path.isfile(p):
+                    continue
+                seen.add(name)
+                try:
+                    z.write(p, name)
+                except OSError:
+                    pass
+    return target
 
 
 _INSTANCE_MUTEX = None
@@ -545,6 +629,68 @@ def _apply_tr_overrides():
                         TR[lang][k] = _scrub_symbols(v)
 
 
+_PHRASE_OVERRIDES_APPLIED = False
+_PHRASE_BASE = None
+
+
+def _phrase_keys():
+    """可被台词包覆盖的键：所有内置为字符串列表的文案。"""
+    keys = set()
+    for table in TR.values():
+        for k, v in table.items():
+            if isinstance(v, list) and all(isinstance(x, str) for x in v):
+                keys.add(k)
+    return keys
+
+
+def _apply_phrase_overrides(force=False):
+    """加载 phrases_<lang>.json 台词包（用户数据目录覆盖脚本/exe 目录）。
+    只接受文案列表键；文件损坏/未知键/非法值均忽略。返回生效条目数。"""
+    global _PHRASE_OVERRIDES_APPLIED, _PHRASE_BASE
+    if _PHRASE_OVERRIDES_APPLIED and not force:
+        return 0
+    _PHRASE_OVERRIDES_APPLIED = True
+    if _PHRASE_BASE is None:
+        _PHRASE_BASE = {
+            lang: {k: list(v) for k, v in table.items()
+                   if isinstance(v, list)
+                   and all(isinstance(x, str) for x in v)}
+            for lang, table in TR.items()
+        }
+    if force:
+        for lang, table in _PHRASE_BASE.items():
+            for k, v in table.items():
+                TR[lang][k] = list(v)
+    applied = 0
+    keys = _phrase_keys()
+    for lang in list(TR):
+        for base in (APP_DIR, USER_DATA_DIR):
+            path = os.path.join(base, "phrases_%s.json" % lang)
+            try:
+                with open(path, encoding="utf-8") as f:
+                    extra = json.load(f)
+            except Exception:
+                continue
+            if not isinstance(extra, dict):
+                continue
+            for k, v in extra.items():
+                if k not in keys or not isinstance(v, list):
+                    continue
+                items = []
+                for x in v:
+                    if not isinstance(x, str):
+                        continue
+                    s = _scrub_symbols(x).strip()
+                    if s:
+                        items.append(s)
+                    if len(items) >= 50:
+                        break
+                if items:
+                    TR[lang][k] = items
+                    applied += 1
+    return applied
+
+
 def _install_excepthook():
     """未捕获异常：写诊断 + 日志 + 友好对话框（windowed 包无控制台兜底）。"""
     def hook(t, v, tb):
@@ -596,10 +742,53 @@ def _resolve_skin_dir(sid, data_dir=None, user_dir=None):
     return os.path.join(data_dir, "assets", sid)
 
 
-def _install_skin_zip(zip_path, sid, expected=None):
+def _download_asset(url, dest, mirror="", progress_cb=None, cancel=None,
+                    keep_part_on_error=False):
+    """按官方地址 + 用户镜像前缀依次下载（均需校验 URL 白名单）；返回 dest。"""
+    urls = _download_candidates(url, mirror)
+    if not urls:
+        raise RuntimeError("untrusted url: %s" % (url or ""))
+    last = None
+    for u in urls:
+        try:
+            _download_to(u, dest, progress_cb=progress_cb, cancel=cancel,
+                         keep_part_on_error=keep_part_on_error)
+            return dest
+        except Exception as e:
+            last = e
+            logger.warning("asset download failed (%s): %s", u, e)
+    raise last
+
+
+def _safe_extract_zip(zip_path, dest):
+    """安全解压：拒绝 ../ 路径穿越与符号链接条目（Zip Slip）。"""
+    root = os.path.realpath(dest)
+    os.makedirs(dest, exist_ok=True)
+    with zipfile.ZipFile(zip_path) as z:
+        for info in z.infolist():
+            target = os.path.realpath(os.path.join(dest, info.filename))
+            if target != root and not target.startswith(root + os.sep):
+                raise RuntimeError("unsafe zip entry: %s" % info.filename)
+            if stat.S_ISLNK(info.external_attr >> 16):
+                raise RuntimeError("unsafe zip symlink: %s" % info.filename)
+        z.extractall(dest)
+
+
+def _is_onedir_install():
+    """当前是否 onedir 包（exe 同目录存在 _internal）。"""
+    if not getattr(sys, "frozen", False):
+        return False
+    app_dir = os.path.dirname(os.path.abspath(sys.executable))
+    return os.path.isdir(os.path.join(app_dir, "_internal"))
+
+
+def _install_skin_zip(zip_path, sid, expected=None, require_expected=False):
     """校验（可选 sha256）并解压皮肤 zip 到 <skin_root>/<sid>。
     原子性：先解到 <sid>.tmp 再整体 move；成功返回真实目录。"""
     import shutil
+    if require_expected and not expected:
+        raise RuntimeError("checksum unavailable (sha256): %s"
+                           % os.path.basename(zip_path))
     if expected and _sha256_of(zip_path) != expected:
         raise RuntimeError("sha256 mismatch: %s" % os.path.basename(zip_path))
     root = _skin_root()
@@ -774,35 +963,19 @@ def _skin_thumb_image(sid, size=(44, 33)):
 
 
 # ---------------- OTA 更新：纯逻辑（GitHub Releases） ----------------
-def _in_quiet_range(hour, start, end):
-    """hour/start/end 为 0-23 整数；支持跨午夜时段（如 22→8）。start==end 不生效。"""
-    if start == end:
-        return False
-    if start < end:
-        return start <= hour < end
-    return hour >= start or hour < end
-
-
-def _quiet_seconds_left(ts, start, end):
-    """ts 时刻处于安静时段内时，距结束还有多少秒（至少 1）；否则 0。"""
-    lt = time.localtime(ts)
-    if not _in_quiet_range(lt.tm_hour, start, end):
-        return 0
-    end_today = time.mktime((lt.tm_year, lt.tm_mon, lt.tm_mday,
-                             end, 0, 0, -1, -1, -1))
-    if end_today <= ts:
-        end_today += 86400
-    return max(1, int(end_today - ts))
-
-
 def _write_update_helper(staged, target, old_pid=None, new_target=None,
                          autostart=False, cleanup=(),
-                         autostart_name=None):
+                         autostart_name=None, wait_poll=2, copy_retry=3,
+                         launch_grace=8, launch_retry=8,
+                         explorer_fallback=True):
     return _update_helper.write_update_helper(
         staged, target, stage_dir=UPDATE_STAGE_DIR, app_version=APP_VERSION,
         autostart_key=AUTOSTART_KEY, autostart_name_default=AUTOSTART_NAME,
         old_pid=old_pid, new_target=new_target, autostart=autostart,
-        cleanup=cleanup, autostart_name=autostart_name)
+        cleanup=cleanup, autostart_name=autostart_name,
+        wait_poll=wait_poll, copy_retry=copy_retry,
+        launch_grace=launch_grace, launch_retry=launch_retry,
+        explorer_fallback=explorer_fallback)
 
 
 # 按需合成提示音 WAV（USER_DATA_DIR/sounds/ 下只生成一次并缓存）；失败返回 None
@@ -939,7 +1112,7 @@ TR = {
         "ota_ratelimit": "GitHub API 限流或发布未公开；\n请稍后再试。",
         "ota_install_uncertain": "上一次更新到 v{n} 未完全完成（新进程未启动）。\n请手动双击程序启动；若仍异常，请从下载页重装。",
         "ota_updated_ok": "已自动更新到 v{n}（原版本 {old}）",
-        "ota_onedir_page": "检测到目录版安装（onedir）。\n单文件覆盖更新仅适用于单文件版；\n请从下载页取目录包解压覆盖。",
+        "ota_onedir_page": "目录版自动更新不可用（缺少目录包或安装目录不可写）；\n请从下载页手动下载目录包解压覆盖。",
         "menu_mirror": "更新镜像前缀…",
         "menu_update_interval": "自动检查间隔",
         "ota_mirror_bad": "镜像前缀须以 http:// 或 https:// 开头。",
@@ -1001,6 +1174,121 @@ TR = {
         "menu_sound_custom": "选择自定义提示音（WAV）…",
         "sound_custom": "自定义 WAV",
         "menu_history": "提醒历史",
+        # 定时日程
+        "menu_schedules": "定时日程",
+        "schedule_add_daily": "添加每日提醒…",
+        "schedule_add_weekdays": "添加工作日提醒…",
+        "schedule_add_weekend": "添加周末提醒…",
+        "schedule_manage": "管理 / 删除",
+        "schedule_clear_all": "清空全部日程",
+        "day_daily": "每日",
+        "day_weekdays": "工作日",
+        "day_weekend": "周末",
+        "day_short_0": "一", "day_short_1": "二", "day_short_2": "三",
+        "day_short_3": "四", "day_short_4": "五", "day_short_5": "六",
+        "day_short_6": "日",
+        "schedule_ask_time": "定时提醒 — 时间",
+        "schedule_time_label": "时间（HH:MM，如 10:00 / 14:30）",
+        "schedule_ask_text": "定时提醒 — 内容",
+        "schedule_label": "提醒内容",
+        "schedule_bad_time": "时间格式不对，请用 HH:MM（00:00–23:59）",
+        "schedule_full": "日程已达上限（20 条）",
+        "schedule_added": "已添加定时提醒：{n} {text}",
+        "schedule_removed": "已删除定时提醒",
+        "schedule_cleared": "已清空全部定时日程",
+        "schedule_default_text": "到点啦，休息一下~",
+        "schedule_title": "定时提醒",
+        # 健康模式 / 护眼
+        "menu_health": "健康模式",
+        "health_enable": "一键开启健康模式（喝水+锻炼+护眼）",
+        "health_disable": "关闭健康模式",
+        "health_on_msg": "健康模式已开启：喝水 45 分 / 锻炼 60 分 / 护眼 20 分",
+        "health_off_msg": "健康模式已关闭（喝水/锻炼/护眼已停用）",
+        "menu_eye": "护眼提醒（20-20-20）",
+        "eye_title": "护眼提醒",
+        "eye_tips": [
+            "看看 6 米外 20 秒，让眼睛歇一歇~",
+            "20-20-20：远眺 20 秒，眨眨眼、转转肩~",
+            "眼睛也需要休息：望向窗外 20 秒吧~",
+        ],
+        "eye_on_msg": "护眼提醒已开启",
+        "eye_off_msg": "护眼提醒已关闭",
+        "eye_settings_saved": "护眼提醒间隔：{n} 分钟",
+        "eye_snooze_msg": "护眼提醒稍后 {n} 分钟",
+        "eye_every": "每 {n} 分钟",
+        "menu_eye_interval": "护眼间隔",
+        # 待办清单
+        "menu_todos": "待办清单",
+        "todo_add": "添加待办…",
+        "todo_add_title": "添加待办",
+        "todo_label": "待办内容",
+        "todo_added": "已添加待办：{text}",
+        "todo_done": "完成：{text}",
+        "todo_reopened": "重新打开待办：{text}",
+        "todo_cleared_done": "已清除已完成待办",
+        "todo_cleared": "已清空待办清单",
+        "todo_full": "待办已达上限（50 条）",
+        "todo_empty": "待办清单是空的，右键「待办清单 → 添加待办」",
+        "todo_all_done": "全部完成，真棒！",
+        "todo_done_count": "（已完成 {n} 条）",
+        "todo_more": "…还有 {n} 条未完成",
+        "todo_title": "待办清单",
+        "todo_mark_done": "完成：{text}",
+        "todo_reopen_item": "重开：{text}",
+        "todo_done_group": "已完成（{n}）",
+        "todo_clear_done_menu": "清除已完成",
+        "todo_view": "查看待办清单",
+        "todo_clear_all": "清空全部待办",
+        # 气泡主题 / 台词包
+        "menu_theme": "气泡主题",
+        "theme_classic": "经典淡黄",
+        "theme_dark": "深色",
+        "theme_light": "浅色",
+        "theme_set": "气泡主题：{n}",
+        "menu_reload_phrases": "重载台词包",
+        "phrases_reloaded": "台词包已重载（{n} 项覆盖）",
+        # 动作热键
+        "menu_action_hotkeys": "动作热键",
+        "menu_action_hotkey_on": "启用动作热键（全局）",
+        "menu_action_hotkey_cfg": "配置动作热键…",
+        "menu_acthot_target": "{n}：{v}",
+        "acthot_not_set": "未设置",
+        "acthot_pomo": "开始/停止番茄钟",
+        "acthot_mute": "提示音开/关",
+        "acthot_dnd": "切换全屏免打扰",
+        "acthot_screenshot": "截图（Win+PrintScreen）",
+        "acthot_lock": "锁定屏幕",
+        "acthot_url": "打开网址",
+        "acthot_app": "打开程序/文件",
+        "acthot_script": "运行脚本",
+        "acthot_title": "动作热键设置",
+        "acthot_on_msg": "动作热键已启用",
+        "acthot_off_msg": "动作热键已关闭",
+        "acthot_empty": "尚未配置动作热键，请打开「配置动作热键…」",
+        "acthot_target_title_url": "动作热键 — 打开网址",
+        "acthot_target_title_app": "动作热键 — 打开程序/文件",
+        "acthot_target_title_script": "动作热键 — 运行脚本",
+        "acthot_url_label": "网址（http/https）",
+        "acthot_app_label": "程序或文件完整路径",
+        "acthot_script_label": "脚本路径（.bat/.cmd/.ps1）",
+        "acthot_target_set": "已设置「{n}」目标：{v}",
+        "acthot_target_bad": "目标无效：{err}",
+        "acthot_script_bad_ext": "脚本仅支持 .bat / .cmd / .ps1",
+        "acthot_target_warn": "提示：按下该热键将执行本地脚本，请确认路径可信。",
+        "acthot_no_target": "「{n}」尚未设置目标（动作热键 → 设置目标）",
+        "acthot_done_url": "已打开网址",
+        "acthot_done_app": "已打开：{v}",
+        "acthot_done_script": "已执行脚本：{v}",
+        "acthot_run_fail": "动作执行失败：{err}",
+        "acthot_dnd_on": "已开启全屏免打扰",
+        "acthot_dnd_off": "已关闭全屏免打扰",
+        "acthot_shot_done": "已发送截图快捷键（Win+PrintScreen）",
+        "acthot_lock_sent": "正在锁定屏幕…",
+        "sound_on_msg": "提示音已开启",
+        "sound_off_msg": "提示音已关闭",
+        "menu_export_diag": "导出诊断包…",
+        "diag_exported": "诊断包已导出：{path}",
+        "diag_export_fail": "诊断包导出失败：{err}",
         "history_title": "最近提醒",
         "history_empty": "暂无提醒历史",
         "settings_hotkeys": "快捷键设置...",
@@ -1148,7 +1436,7 @@ TR = {
         "ota_ratelimit": "GitHub API rate-limited or release not public;\nplease retry later.",
         "ota_install_uncertain": "The previous update to v{n} did not finish (new process failed to start).\nPlease start the program manually; if it still misbehaves, reinstall from the download page.",
         "ota_updated_ok": "Updated automatically to v{n} (was {old})",
-        "ota_onedir_page": "Directory (onedir) install detected.\nSingle-file overwrite updates only apply to the single-file build;\nplease download the dir zip from the release page and replace the folder.",
+        "ota_onedir_page": "Automatic onedir update is unavailable (missing dir zip or install folder not writable);\nplease download the dir zip from the release page and replace the folder manually.",
         "menu_mirror": "Update mirror prefix...",
         "menu_update_interval": "Auto-check interval",
         "ota_mirror_bad": "Mirror prefix must start with http:// or https://.",
@@ -1210,6 +1498,121 @@ TR = {
         "menu_sound_custom": "Choose custom sound (WAV)…",
         "sound_custom": "Custom WAV",
         "menu_history": "Reminder history",
+        # scheduled reminders
+        "menu_schedules": "Schedules",
+        "schedule_add_daily": "Add daily reminder…",
+        "schedule_add_weekdays": "Add weekday reminder…",
+        "schedule_add_weekend": "Add weekend reminder…",
+        "schedule_manage": "Manage / delete",
+        "schedule_clear_all": "Clear all schedules",
+        "day_daily": "Daily",
+        "day_weekdays": "Weekdays",
+        "day_weekend": "Weekends",
+        "day_short_0": "Mon", "day_short_1": "Tue", "day_short_2": "Wed",
+        "day_short_3": "Thu", "day_short_4": "Fri", "day_short_5": "Sat",
+        "day_short_6": "Sun",
+        "schedule_ask_time": "Scheduled reminder — time",
+        "schedule_time_label": "Time (HH:MM, e.g. 10:00 / 14:30)",
+        "schedule_ask_text": "Scheduled reminder — message",
+        "schedule_label": "Message",
+        "schedule_bad_time": "Invalid time; use HH:MM (00:00–23:59)",
+        "schedule_full": "Schedule limit reached (20)",
+        "schedule_added": "Scheduled reminder added: {n} {text}",
+        "schedule_removed": "Scheduled reminder removed",
+        "schedule_cleared": "All schedules cleared",
+        "schedule_default_text": "Time for a break!",
+        "schedule_title": "Scheduled reminder",
+        # health mode / eye rest
+        "menu_health": "Health mode",
+        "health_enable": "Enable health mode (water + exercise + eye rest)",
+        "health_disable": "Disable health mode",
+        "health_on_msg": "Health mode on: water 45m / exercise 60m / eye rest 20m",
+        "health_off_msg": "Health mode off (water/exercise/eye rest disabled)",
+        "menu_eye": "Eye rest (20-20-20)",
+        "eye_title": "Eye rest",
+        "eye_tips": [
+            "Look 20 feet (about 6 m) away for 20 seconds and relax your eyes~",
+            "20-20-20: look far for 20 s, blink and roll your shoulders~",
+            "Your eyes need a break too: gaze out the window for 20 seconds~",
+        ],
+        "eye_on_msg": "Eye rest reminders enabled",
+        "eye_off_msg": "Eye rest reminders disabled",
+        "eye_settings_saved": "Eye rest interval: {n} min",
+        "eye_snooze_msg": "Eye rest snoozed for {n} min",
+        "eye_every": "Every {n} min",
+        "menu_eye_interval": "Eye rest interval",
+        # to-do list
+        "menu_todos": "To-do list",
+        "todo_add": "Add to-do…",
+        "todo_add_title": "Add to-do",
+        "todo_label": "To-do",
+        "todo_added": "To-do added: {text}",
+        "todo_done": "Done: {text}",
+        "todo_reopened": "Reopened: {text}",
+        "todo_cleared_done": "Completed to-dos cleared",
+        "todo_cleared": "To-do list cleared",
+        "todo_full": "To-do limit reached (50)",
+        "todo_empty": "No to-dos yet; right-click To-do list → Add to-do",
+        "todo_all_done": "All done — nice!",
+        "todo_done_count": "({n} completed)",
+        "todo_more": "…{n} more open",
+        "todo_title": "To-do list",
+        "todo_mark_done": "Complete: {text}",
+        "todo_reopen_item": "Reopen: {text}",
+        "todo_done_group": "Completed ({n})",
+        "todo_clear_done_menu": "Clear completed",
+        "todo_view": "View to-do list",
+        "todo_clear_all": "Clear all to-dos",
+        # bubble theme / phrase packs
+        "menu_theme": "Bubble theme",
+        "theme_classic": "Classic cream",
+        "theme_dark": "Dark",
+        "theme_light": "Light",
+        "theme_set": "Bubble theme: {n}",
+        "menu_reload_phrases": "Reload phrase packs",
+        "phrases_reloaded": "Phrase packs reloaded ({n} overrides)",
+        # action hotkeys
+        "menu_action_hotkeys": "Action hotkeys",
+        "menu_action_hotkey_on": "Enable action hotkeys (global)",
+        "menu_action_hotkey_cfg": "Configure action hotkeys…",
+        "menu_acthot_target": "{n}: {v}",
+        "acthot_not_set": "not set",
+        "acthot_pomo": "Start/stop Pomodoro",
+        "acthot_mute": "Toggle sound",
+        "acthot_dnd": "Toggle fullscreen DND",
+        "acthot_screenshot": "Screenshot (Win+PrintScreen)",
+        "acthot_lock": "Lock screen",
+        "acthot_url": "Open URL",
+        "acthot_app": "Open app/file",
+        "acthot_script": "Run script",
+        "acthot_title": "Action hotkey settings",
+        "acthot_on_msg": "Action hotkeys enabled",
+        "acthot_off_msg": "Action hotkeys disabled",
+        "acthot_empty": "No action hotkeys configured yet; open Configure action hotkeys…",
+        "acthot_target_title_url": "Action hotkey — open URL",
+        "acthot_target_title_app": "Action hotkey — open app/file",
+        "acthot_target_title_script": "Action hotkey — run script",
+        "acthot_url_label": "URL (http/https)",
+        "acthot_app_label": "Full path to app or file",
+        "acthot_script_label": "Script path (.bat/.cmd/.ps1)",
+        "acthot_target_set": "Target set for {n}: {v}",
+        "acthot_target_bad": "Invalid target: {err}",
+        "acthot_script_bad_ext": "Scripts must be .bat / .cmd / .ps1",
+        "acthot_target_warn": "Note: this hotkey will run a local script; only use trusted paths.",
+        "acthot_no_target": "{n} has no target yet (Action hotkeys → set target)",
+        "acthot_done_url": "Opened URL",
+        "acthot_done_app": "Opened: {v}",
+        "acthot_done_script": "Script started: {v}",
+        "acthot_run_fail": "Action failed: {err}",
+        "acthot_dnd_on": "Fullscreen DND on",
+        "acthot_dnd_off": "Fullscreen DND off",
+        "acthot_shot_done": "Screenshot hotkey sent (Win+PrintScreen)",
+        "acthot_lock_sent": "Locking screen…",
+        "sound_on_msg": "Sound on",
+        "sound_off_msg": "Sound off",
+        "menu_export_diag": "Export diagnostics…",
+        "diag_exported": "Diagnostics exported: {path}",
+        "diag_export_fail": "Diagnostics export failed: {err}",
         "history_title": "Recent reminders",
         "history_empty": "No reminder history yet",
         "settings_hotkeys": "Hotkeys...",
@@ -1351,7 +1754,7 @@ def _set_autostart(on):
                 pass
 
 
-class ClippyPet:
+class ClippyPet(ActionHotkeyMixin, ReminderMixin):
     def __init__(self):
         self.root = tk.Tk()
         self.root.title("Clippy Pet")
@@ -1364,6 +1767,7 @@ class ClippyPet:
         self._s = _load_settings()
         self.lang = self._s.get("lang", "zh")
         _apply_tr_overrides()
+        _apply_phrase_overrides()
         self.zoom = self._s.get("zoom", ZOOM)
         self.pin_on = self._s.get("pin_on", True)   # 置顶（默认开）
         self.dnd_on = self._s.get("dnd_on", False)  # 全屏免打扰
@@ -1420,6 +1824,11 @@ class ClippyPet:
             "exercise_interval_min", EXERCISE_INTERVAL_MIN) * 60 * 1000
         self.water_job = None
         self.exercise_job = None
+        self.eye_enabled = bool(self._s.get("eye_enabled", False))
+        self.eye_interval = self._s.get("eye_interval", 20) * 60 * 1000
+        self.eye_job = None
+        self.schedule_job = None
+        self._schedule_due = None
 
         # 显示选项
         self._dnd_active = False    # 当前是否因全屏而隐藏
@@ -1444,6 +1853,16 @@ class ClippyPet:
         self._hk_running = False
         self._hk_job = None
         self._hk_prev = {}
+        self._hk_prev_act = {}
+        self.action_hotkey_on = bool(self._s.get("action_hotkey_on", False))
+        self.action_hotkey_map = {
+            a: {"mods": list(v.get("mods", [])), "key": str(v["key"])}
+            for a, v in (self._s.get("action_hotkey_map") or {}).items()
+            if a in ACTION_HOTKEY_ACTIONS and isinstance(v, dict)
+            and v.get("key")}
+        self.action_targets = {
+            a: str(v) for a, v in (self._s.get("action_targets") or {}).items()
+            if a in ACTION_TARGET_ACTIONS and isinstance(v, str) and v}
 
         # 提示声音
         self.sound_on = self._s.get("sound_on", True)
@@ -1455,6 +1874,14 @@ class ClippyPet:
             self.sound_volume = 100
         self.custom_sound = self._s.get("custom_sound", "")
         self._history = list(self._s.get("history", []))
+        self.bubble_theme = self._s.get("bubble_theme", "classic")
+        if self.bubble_theme not in ("classic", "dark", "light"):
+            self.bubble_theme = "classic"
+        _bubble.set_bubble_theme(self.bubble_theme)
+        self.schedules = [dict(s) for s in self._s.get("schedules", [])
+                          if isinstance(s, dict)]
+        self.todos = [dict(t) for t in self._s.get("todos", [])
+                      if isinstance(t, dict)]
 
         # OTA 更新状态
         self.auto_check_update = self._s.get("auto_check_update", True)
@@ -1473,6 +1900,10 @@ class ClippyPet:
         self._tray_title = None
         self._tick_job = None          # 主循环 after 句柄
         self._tick_times = {}          # 各子任务上次执行时间
+        self._session_q = queue.Queue()  # 锁屏/休眠/恢复事件
+        self._session_locked = False
+        self._session_suspend_ts = 0.0
+        self._session_listener = None
         self._clickthrough_on = False  # 点击穿透模式
         self.update_mirror = self._s.get("update_mirror", "")
         self.update_check_hours = self._s.get("update_check_hours", 24)
@@ -1536,6 +1967,7 @@ class ClippyPet:
         self._reschedule_all(first_run=True)
         self._start_hotkeys()
         self._listen_wake()
+        self._listen_session()
         self._tray_init()
         self._start_main_tick()
         if self.dnd_on:
@@ -1565,6 +1997,15 @@ class ClippyPet:
             "sound_volume": getattr(self, "sound_volume", 100),
             "custom_sound": getattr(self, "custom_sound", ""),
             "history": list(getattr(self, "_history", [])),
+            "bubble_theme": getattr(self, "bubble_theme", "classic"),
+            "eye_enabled": bool(getattr(self, "eye_enabled", False)),
+            "eye_interval": max(1, int(getattr(
+                self, "eye_interval", 20 * 60000) // 60000)),
+            "schedules": list(getattr(self, "schedules", [])),
+            "todos": list(getattr(self, "todos", [])),
+            "action_hotkey_on": bool(getattr(self, "action_hotkey_on", False)),
+            "action_hotkey_map": dict(getattr(self, "action_hotkey_map", {})),
+            "action_targets": dict(getattr(self, "action_targets", {})),
             "auto_check_update": self.auto_check_update,
             "last_update_check": self.last_update_check,
             "ota_dismissed": self.ota_dismissed,
@@ -1684,6 +2125,30 @@ class ClippyPet:
         self._save_settings()
         self._play_sound(preview=True)
 
+    def _set_bubble_theme(self, name):
+        """切换气泡主题：保存并重建菜单；已有气泡按旧主题收起。"""
+        self.bubble_theme = _bubble.set_bubble_theme(name)
+        self._save_settings()
+        if self.bubble is not None:
+            self._say_swapping = True
+            try:
+                self.bubble.hide()
+            except Exception:
+                pass
+            finally:
+                self._say_swapping = False
+            self.bubble = None
+        self._build_menu()
+        self.say(self.tr("theme_set",
+                         n=self.tr("theme_" + self.bubble_theme)),
+                 auto_hide_ms=3000)
+
+    def _reload_phrase_packs(self):
+        """重载 phrases_<lang>.json 台词包（恢复内置后再应用文件覆盖）。"""
+        n = _apply_phrase_overrides(force=True)
+        self._save_settings()
+        self.say(self.tr("phrases_reloaded", n=n), auto_hide_ms=4000)
+
     def _toggle_pin(self):
         """显示在最前开关：控制 clippy 主窗口置顶。"""
         self.pin_on = self.pin_var.get()
@@ -1710,6 +2175,8 @@ class ClippyPet:
             self.root.after_cancel(self._hk_job)
             self._hk_job = None
         self._hk_prev.clear()
+        if hasattr(self, "_hk_prev_act"):
+            self._hk_prev_act.clear()
         if getattr(self, "_hk_event_mode", False):
             self._hk_event_mode = False
             try:
@@ -1733,13 +2200,16 @@ class ClippyPet:
     def _start_hotkey_poll(self):
         """Short, non-blocking polling on the Tk thread; disabled means no timer."""
         self._stop_hotkey_poll()
-        if self.hotkey_on and not self._quitting:
+        if (self.hotkey_on or getattr(self, "action_hotkey_on", False)) \
+                and not self._quitting:
             self._hk_running = True
             self._hk_job = self.root.after(HOTKEY_POLL_MS, self._hk_loop)
 
     def _hk_loop(self):
         self._hk_job = None
-        if not self._hk_running or self._quitting or not self.hotkey_on:
+        if (not self._hk_running or self._quitting
+                or not (self.hotkey_on
+                        or getattr(self, "action_hotkey_on", False))):
             return
         try:
             self._hk_tick()
@@ -1751,7 +2221,8 @@ class ClippyPet:
             self._hk_job = self.root.after(HOTKEY_POLL_MS, self._hk_loop)
 
     def _hk_tick(self):
-        if not self.hotkey_on or self._quitting:
+        if (not (self.hotkey_on or getattr(self, "action_hotkey_on", False))
+                or self._quitting):
             return
         import ctypes
         user32 = ctypes.windll.user32
@@ -1760,18 +2231,37 @@ class ClippyPet:
             "Shift": bool(user32.GetAsyncKeyState(0x10) & 0x8000),
             "Alt": bool(user32.GetAsyncKeyState(0x12) & 0x8000),
         }
-        actions = []
-        for action, combo in self.hotkey_map.items():
-            vk = self._key_vk(combo.get("key", ""))
-            pressed = bool(vk and user32.GetAsyncKeyState(vk) & 0x8000)
-            matched = pressed and all(
-                (m in combo.get("mods", [])) == mods_now[m] for m in HK_MOD_KEYS)
-            previous = self._hk_prev.get(action, False)
-            self._hk_prev[action] = matched  # reset even when modifiers differ
-            if matched and not previous:
-                actions.append(action)
-        for action in actions:
-            self._hk_fire(action)  # already on the main thread
+        if self.hotkey_on:
+            actions = []
+            for action, combo in self.hotkey_map.items():
+                vk = self._key_vk(combo.get("key", ""))
+                pressed = bool(vk and user32.GetAsyncKeyState(vk) & 0x8000)
+                matched = pressed and all(
+                    (m in combo.get("mods", [])) == mods_now[m]
+                    for m in HK_MOD_KEYS)
+                previous = self._hk_prev.get(action, False)
+                self._hk_prev[action] = matched  # reset even when modifiers differ
+                if matched and not previous:
+                    actions.append(action)
+            for action in actions:
+                self._hk_fire(action)  # already on the main thread
+        if getattr(self, "action_hotkey_on", False):
+            act_actions = []
+            prev_act = getattr(self, "_hk_prev_act", None)
+            if prev_act is None:
+                prev_act = self._hk_prev_act = {}
+            for action, combo in self.action_hotkey_map.items():
+                vk = self._key_vk(combo.get("key", ""))
+                pressed = bool(vk and user32.GetAsyncKeyState(vk) & 0x8000)
+                matched = pressed and all(
+                    (m in combo.get("mods", [])) == mods_now[m]
+                    for m in HK_MOD_KEYS)
+                previous = prev_act.get(action, False)
+                prev_act[action] = matched
+                if matched and not previous:
+                    act_actions.append(action)
+            for action in act_actions:
+                self._hk_fire("act:" + action)
 
     @staticmethod
     def _key_vk(key):
@@ -1792,6 +2282,11 @@ class ClippyPet:
 
     def _hk_fire(self, action):
         """主线程内执行：非空闲/免打扰/已退出时不打断。"""
+        if isinstance(action, str) and action.startswith("act:"):
+            if self._quitting or not getattr(self, "action_hotkey_on", False):
+                return
+            self._run_action_hotkey(action[4:])
+            return
         if self._quitting or not self.hotkey_on:
             return
         if self._dnd_active:
@@ -1803,6 +2298,9 @@ class ClippyPet:
     # ---------- 快捷键：事件驱动（RegisterHotKey），失败回退轮询 ----------
     def _start_hotkeys(self):
         self._stop_hotkey_poll()
+        if not (self.hotkey_on or getattr(self, "action_hotkey_on", False)):
+            self._hk_event_mode = False
+            return
         if self._start_hotkey_event_thread():
             self._hk_event_mode = True
             self._hk_event_pump()
@@ -1825,7 +2323,9 @@ class ClippyPet:
 
     def _start_hotkey_event_thread(self):
         """消息线程内 RegisterHotKey + GetMessage；任何一步失败返回 False 回退轮询。"""
-        if sys.platform != "win32" or not self.hotkey_on or self._quitting:
+        if (sys.platform != "win32" or self._quitting
+                or not (self.hotkey_on
+                        or getattr(self, "action_hotkey_on", False))):
             return False
         try:
             import ctypes
@@ -1885,15 +2385,31 @@ class ClippyPet:
 
             def main():
                 try:
-                    for i, (action, combo) in enumerate(self.hotkey_map.items()):
-                        vk = self._key_vk(combo.get("key", ""))
-                        if not vk:
-                            continue
-                        hid = i + 1
-                        if user32.RegisterHotKey(hwnd, hid,
-                                                 _hotkey_mod_flags(
-                                                     combo.get("mods")), vk):
-                            self._hk_ids[hid] = action
+                    hid = 0
+                    if self.hotkey_on:
+                        for action, combo in self.hotkey_map.items():
+                            vk = self._key_vk(combo.get("key", ""))
+                            if not vk:
+                                continue
+                            hid += 1
+                            if user32.RegisterHotKey(
+                                    hwnd, hid,
+                                    _hotkey_mod_flags(combo.get("mods")), vk):
+                                self._hk_ids[hid] = action
+                    if getattr(self, "action_hotkey_on", False):
+                        amap = getattr(self, "action_hotkey_map", {}) or {}
+                        for action in ACTION_HOTKEY_ACTIONS:
+                            combo = amap.get(action)
+                            if not isinstance(combo, dict):
+                                continue
+                            vk = self._key_vk(combo.get("key", ""))
+                            if not vk:
+                                continue
+                            hid += 1
+                            if user32.RegisterHotKey(
+                                    hwnd, hid,
+                                    _hotkey_mod_flags(combo.get("mods")), vk):
+                                self._hk_ids[hid] = "act:" + action
                     ok["v"] = bool(self._hk_ids)
                 except Exception:
                     logger.exception("hotkey registration failed")
@@ -2520,6 +3036,10 @@ class ClippyPet:
             self._after_anim = None
         if self._dnd_active and not self._quitting:
             return  # keep sequence state, but perform no disk IO or rendering
+        if getattr(self, "_tray_hidden", False) and not self._quitting:
+            return  # 托盘隐藏：保留动画状态，停止不可见重绘以省电
+        if getattr(self, "_session_locked", False) and not self._quitting:
+            return  # 锁屏/挂起：暂停重绘，恢复后继续
         self._steps += 1
         if self._maybe_exit():
             return
@@ -2571,6 +3091,17 @@ class ClippyPet:
         anim = random.choice(self._idle_anims)
         self.play(anim, on_done=self._idle_next, speed=IDLE_ANIM_SPEED)
 
+    def _resume_after_unhide(self):
+        """托盘/唤醒重新显示后恢复被隐藏暂停的动画链（幂等）。"""
+        if (self._quitting or getattr(self, "_dnd_active", False)
+                or getattr(self, "_tray_hidden", False)
+                or getattr(self, "_session_locked", False)):
+            return
+        if self._seq is not None:
+            self._step()
+        else:
+            self._idle_next()
+
     def _start_loops(self):
         self._idle_next()
 
@@ -2594,6 +3125,9 @@ class ClippyPet:
         if self._quitting:
             return
         try:
+            sq = getattr(self, "_session_q", None)
+            if sq is not None and not sq.empty():
+                self._session_pump()
             if getattr(self, "_hk_event_mode", False):
                 self._hk_event_pump()
             if self._tick_due("tray", 0.6):
@@ -2758,227 +3292,6 @@ class ClippyPet:
             self._drag_moved = False
             self._save_settings()
 
-    # ---------- 提醒 ----------
-    def _reschedule_all(self, first_run=False):
-        delay = FIRST_DELAY_S * 1000 if first_run else 0
-        if self.water_enabled:
-            self._schedule_water(self.water_interval + delay)
-        if self.exercise_enabled:
-            self._schedule_exercise(self.exercise_interval + delay)
-
-    def _schedule_water(self, ms):
-        if self.water_job:
-            self.root.after_cancel(self.water_job)
-        self.water_job = self.root.after(int(ms), self._fire_water)
-
-    def _schedule_exercise(self, ms):
-        if self.exercise_job:
-            self.root.after_cancel(self.exercise_job)
-        self.exercise_job = self.root.after(int(ms), self._fire_exercise)
-
-    def _reminder_deferred_ms(self, now=None):
-        """需顺延的毫秒数（临时暂停 / 安静时段），0 表示现在可以提醒。"""
-        now = time.time() if now is None else now
-        until = getattr(self, "_reminders_paused_until", 0.0) or 0.0
-        if until > now:
-            return max(1000, int((until - now) * 1000))
-        defer = 0
-        for enabled_key, start_key, end_key, dflt in (
-                ("quiet_enabled", "quiet_start", "quiet_end", (22, 8)),
-                ("quiet2_enabled", "quiet2_start", "quiet2_end", (12, 13))):
-            if not getattr(self, enabled_key, False):
-                continue
-            sec = _quiet_seconds_left(now, getattr(self, start_key, dflt[0]),
-                                      getattr(self, end_key, dflt[1]))
-            if sec > 0:
-                defer = max(defer, max(1000, sec * 1000))
-        return defer
-
-    def _alert(self, semantic):
-        if self._dnd_active:      # 全屏免打扰：不响铃、不表演
-            return
-        self._play_sound()
-        self.play_semantic(semantic,
-                           on_done=self._idle_next)
-
-    def _fire_water(self):
-        self.water_job = None
-        if not self.water_enabled or self._quitting:
-            return
-        if self._dnd_active:      # 全屏免打扰：跳过本轮，顺延到下一周期
-            self._schedule_water(self.water_interval)
-            return
-        defer = self._reminder_deferred_ms()
-        if defer:                 # 安静时段 / 临时暂停：静默顺延
-            self._schedule_water(defer)
-            return
-        if self.water_enabled:
-            self._alert("water")
-            self.say(random.choice(self.tr("water_tips")),
-                     buttons=[(self.tr("btn_done"), "water_done"),
-                              (self.tr("btn_snooze", n=self.snooze_min), "water_snooze"),
-                              (self.tr("btn_off"), "water_off")],
-                     priority=25)
-        self._schedule_water(self.water_interval)
-
-    def _fire_exercise(self):
-        self.exercise_job = None
-        if not self.exercise_enabled or self._quitting:
-            return
-        if self._dnd_active:      # 全屏免打扰：跳过本轮，顺延到下一周期
-            self._schedule_exercise(self.exercise_interval)
-            return
-        defer = self._reminder_deferred_ms()
-        if defer:                 # 安静时段 / 临时暂停：静默顺延
-            self._schedule_exercise(defer)
-            return
-        if self.exercise_enabled:
-            self._alert("exercise")
-            self.say(random.choice(self.tr("ex_tips")),
-                     buttons=[(self.tr("btn_ex_done"), "ex_done"),
-                              (self.tr("btn_snooze", n=self.snooze_min), "ex_snooze"),
-                              (self.tr("btn_off"), "ex_off")],
-                     priority=25)
-        self._schedule_exercise(self.exercise_interval)
-
-    # ---------- 番茄钟 ----------
-    def start_pomodoro(self):
-        if self.pomo_running:
-            self.say(self.tr("pomo_running"), auto_hide_ms=4000)
-            return
-        self.pomo_running = True
-        self._start_work_phase()
-
-    def _start_work_phase(self):
-        self.pomo_phase = "work"
-        self.pomo_end_ts = time.time() + self.pomo_work_min * 60
-        self._pomo_write_played = False
-        # 播一次思考动画后自然回待机（不无限循环）
-        self.play(self._a("think"), on_done=self._idle_next)
-        if not self._dnd_active:
-            self.say(self.tr("pomo_start", n=self.pomo_work_min),
-                     auto_hide_ms=5000)
-        self._tick_pomodoro()
-
-    def _start_break_phase(self):
-        self.pomo_phase = "break"
-        self.pomo_end_ts = time.time() + self.pomo_break_min * 60
-        # 播一次休息动画后自然回待机（不无限循环）
-        self.play(self._a("sleep"), on_done=self._idle_next)
-        if not self._dnd_active:
-            self.say(self.tr("pomo_break", n=self.pomo_break_min),
-                     auto_hide_ms=6000)
-        self._tick_pomodoro()
-
-    def _tick_pomodoro(self):
-        if not self.pomo_running:
-            return
-        remain = self.pomo_end_ts - time.time()
-        if remain <= 0:
-            if self.pomo_phase == "work":
-                self.pomo_count += 1
-                self._alert("happy")
-                self._start_break_phase()
-                return          # 休息阶段的 tick 已由 _start_break_phase 排好，
-                                # 否则外层还会再排一个定时器造成双重计时
-            else:
-                self._alert("artsy")
-                if not self._dnd_active:
-                    self.say(self.tr("pomo_done", n=self.pomo_count),
-                             buttons=[(self.tr("btn_pomo_next"), "pomo_next"),
-                                      (self.tr("btn_pomo_stop"), "pomo_stop")],
-                             priority=25)
-            return
-        if remain <= 60 and self.pomo_phase == "work" and \
-                not self._pomo_write_played:
-            self._pomo_write_played = True
-            # 最后 1 分钟播一次写字动画后回待机
-            self.play(self._a("write"), on_done=self._idle_next)
-        self.pomo_job = self.root.after(1000, self._tick_pomodoro)
-
-    def stop_pomodoro(self):
-        if not self.pomo_running:
-            return
-        self.pomo_running = False
-        self.pomo_phase = None
-        self._pomo_write_played = False
-        if self.pomo_job:
-            self.root.after_cancel(self.pomo_job)
-            self.pomo_job = None
-        self._idle_next()
-        self.say(self.tr("pomo_stopped", n=self.pomo_count), auto_hide_ms=4000)
-
-    def _pomo_settings(self, from_menu=False):
-        if self.pomo_running:
-            self.say(self.tr("pomo_stop_first"), auto_hide_ms=4000)
-            return
-        dlg = SettingsDialog(
-            self.root,
-            title=self.tr("settings_title"),
-            work_label=self.tr("settings_work"),
-            break_label=self.tr("settings_break"),
-            work=self.pomo_work_min,
-            brk=self.pomo_break_min,
-            ok_text=self.tr("btn_ok"),
-            cancel_text=self.tr("btn_cancel"),
-            on_ok=self._apply_pomo_settings,
-            clippy_pos=(self.root.winfo_rootx(), self.root.winfo_rooty()),
-            on_cancel=self._return_to_settings if from_menu else None,
-        )
-        self._track_bubble(dlg, from_menu)
-
-    def _apply_pomo_settings(self, work, brk):
-        self.pomo_work_min = work
-        self.pomo_break_min = brk
-        self.say(self.tr("settings_saved", w=work, b=brk), auto_hide_ms=4000)
-        self._save_settings()
-
-    def _water_settings(self, from_menu=False):
-        """喝水提醒设置：单输入气泡对话框（提醒间隔分钟）。"""
-        dlg = SettingsDialog(
-            self.root,
-            title=self.tr("water_settings_title"),
-            work_label=self.tr("water_settings_label"),
-            break_label="", work=self.water_interval // 60000, brk=0,
-            ok_text=self.tr("btn_ok"), cancel_text=self.tr("btn_cancel"),
-            on_ok=self._apply_water_settings,
-            clippy_pos=(self.root.winfo_rootx(), self.root.winfo_rooty()),
-            single=True,
-            on_cancel=self._return_to_settings if from_menu else None,
-        )
-        self._track_bubble(dlg, from_menu)
-
-    def _apply_water_settings(self, minutes):
-        self.water_interval = minutes * 60 * 1000
-        if self.water_enabled:
-            self._schedule_water(self.water_interval)
-        self._save_settings()
-        self.say(self.tr("water_settings_saved", n=minutes),
-                 auto_hide_ms=4000)
-
-    def _exercise_settings(self, from_menu=False):
-        """锻炼提醒设置：单输入气泡对话框（提醒间隔分钟）。"""
-        dlg = SettingsDialog(
-            self.root,
-            title=self.tr("ex_settings_title"),
-            work_label=self.tr("ex_settings_label"),
-            break_label="", work=self.exercise_interval // 60000, brk=0,
-            ok_text=self.tr("btn_ok"), cancel_text=self.tr("btn_cancel"),
-            on_ok=self._apply_exercise_settings,
-            clippy_pos=(self.root.winfo_rootx(), self.root.winfo_rooty()),
-            single=True,
-            on_cancel=self._return_to_settings if from_menu else None,
-        )
-        self._track_bubble(dlg, from_menu)
-
-    def _apply_exercise_settings(self, minutes):
-        self.exercise_interval = minutes * 60 * 1000
-        if self.exercise_enabled:
-            self._schedule_exercise(self.exercise_interval)
-        self._save_settings()
-        self.say(self.tr("ex_settings_saved", n=minutes),
-                 auto_hide_ms=4000)
-
     # ---------- 气泡 ----------
     def say(self, text, buttons=None, auto_hide_ms=15000, title=None,
             accent=None, priority=10):
@@ -3083,6 +3396,13 @@ class ClippyPet:
             self.play(self._a("sleep"),
                       on_done=self._idle_next)
             self.say(self.tr("ex_off_msg"), auto_hide_ms=5000)
+        elif key == "eye_ok":
+            return
+        elif key == "eye_snooze":
+            self.say(self.tr("eye_snooze_msg", n=5), auto_hide_ms=4000)
+            self._schedule_eye(5 * 60 * 1000)
+        elif key == "schedule_ok":
+            return
         elif key == "pomo_next":
             self._start_work_phase()
         elif key == "pomo_stop":
@@ -3105,157 +3425,7 @@ class ClippyPet:
                 if self.act.get(sem)]
 
     def _build_menu(self):
-        m = tk.Menu(self.root, tearoff=0, font=_menu_font(10))
-
-        # ---- 提醒（喝水/锻炼/安静时段/暂停） ----
-        rm = tk.Menu(m, tearoff=0, font=_menu_font(10))
-        self.water_var = tk.BooleanVar(value=self.water_enabled)
-        self.ex_var = tk.BooleanVar(value=self.exercise_enabled)
-        rm.add_checkbutton(label=self.tr("menu_water"), variable=self.water_var,
-                           command=self._toggle_water)
-        rm.add_command(label=self.tr("menu_water_settings"),
-                       command=self._water_settings)
-        rm.add_checkbutton(label=self.tr("menu_ex"), variable=self.ex_var,
-                           command=self._toggle_exercise)
-        rm.add_command(label=self.tr("menu_ex_settings"),
-                       command=self._exercise_settings)
-        rm.add_separator()
-        rm.add_command(label=self.tr("menu_snooze"),
-                       command=self._snooze_settings)
-        self.quiet_var = tk.BooleanVar(value=self.quiet_enabled)
-        rm.add_checkbutton(label=self.tr("menu_quiet_on"),
-                           variable=self.quiet_var, command=self._toggle_quiet)
-        rm.add_command(label=self.tr("menu_quiet"),
-                       command=self._quiet_settings)
-        self.quiet2_var = tk.BooleanVar(value=self.quiet2_enabled)
-        rm.add_checkbutton(label=self.tr("menu_quiet2_on"),
-                           variable=self.quiet2_var,
-                           command=self._toggle_quiet2)
-        rm.add_command(label=self.tr("menu_quiet2"),
-                       command=self._quiet2_settings)
-        pmenu = tk.Menu(rm, tearoff=0, font=_menu_font(10))
-        for mins, key in ((30, "pause_30"), (60, "pause_60"),
-                          (120, "pause_120")):
-            pmenu.add_command(label=self.tr(key),
-                              command=lambda mm=mins: self._pause_reminders(mm))
-        pmenu.add_separator()
-        pmenu.add_command(label=self.tr("pause_resume"),
-                          command=lambda: self._pause_reminders(0))
-        rm.add_cascade(label=self.tr("menu_pause"), menu=pmenu)
-        m.add_cascade(label=self.tr("menu_reminders"), menu=rm)
-
-        # ---- 番茄钟 ----
-        tom = tk.Menu(m, tearoff=0, font=_menu_font(10))
-        tom.add_command(label=self.tr("menu_pomo_start"),
-                        command=self.start_pomodoro)
-        tom.add_command(label=self.tr("menu_pomo_stop"),
-                        command=self.stop_pomodoro)
-        tom.add_command(label=self.tr("menu_pomo_settings"),
-                        command=self._pomo_settings)
-        m.add_cascade(label=self.tr("menu_pomodoro"), menu=tom)
-
-        # ---- 外观：表演动作 / 大小 / 换肤 ----
-        am = tk.Menu(m, tearoff=0, font=_menu_font(10))
-        emo = tk.Menu(am, tearoff=0, font=_menu_font(10))
-        for tkey, sem in self._perform_items_for_skin():
-            emo.add_command(label=self.tr(tkey),
-                            command=lambda s=sem: self._do_act(s))
-        am.add_cascade(label=self.tr("menu_perform"), menu=emo)
-        zm = tk.Menu(am, tearoff=0, font=_menu_font(10))
-        self.zoom_var = tk.DoubleVar(value=self.zoom)
-        for z in ZOOM_STEPS:
-            zm.add_radiobutton(
-                label="%g%%" % (z * 100),
-                value=z, variable=self.zoom_var,
-                command=lambda zz=z: self._set_zoom(zz))
-        am.add_cascade(label=self.tr("menu_size"), menu=zm)
-        sk = tk.Menu(am, tearoff=0, font=_menu_font(10))
-        self.skin_var = tk.StringVar(value=self.skin)
-        self._skin_thumbs = {}
-        for sid, label in SKINS:
-            thumb = self._skin_thumb(sid)
-            self._skin_thumbs[sid] = thumb
-            sk.add_radiobutton(label=label, value=sid, image=thumb,
-                               compound="left", variable=self.skin_var,
-                               command=lambda s=sid: self._set_skin(s))
-        am.add_cascade(label=self.tr("menu_skin"), menu=sk)
-        am.add_separator()
-        am.add_command(label=self.tr("menu_reset_pos"),
-                       command=self._reset_position)
-        m.add_cascade(label=self.tr("menu_appearance"), menu=am)
-
-        # ---- 窗口与系统：置顶/免打扰/自启/快捷键/声音/更新 ----
-        wm = tk.Menu(m, tearoff=0, font=_menu_font(10))
-        self.pin_var = tk.BooleanVar(value=self.pin_on)
-        self.dnd_var = tk.BooleanVar(value=self.dnd_on)
-        self.auto_var = tk.BooleanVar(value=self.autostart_on)
-        wm.add_checkbutton(label=self.tr("menu_pin"), variable=self.pin_var,
-                           command=self._toggle_pin)
-        self.clickthrough_var = tk.BooleanVar(value=self._clickthrough_on)
-        wm.add_checkbutton(label=self.tr("menu_clickthrough"),
-                           variable=self.clickthrough_var,
-                           command=self._toggle_clickthrough)
-        wm.add_checkbutton(label=self.tr("menu_dnd"), variable=self.dnd_var,
-                           command=self._toggle_dnd)
-        wm.add_checkbutton(label=self.tr("menu_auto"), variable=self.auto_var,
-                           command=self._toggle_autostart)
-        self.hotkey_var = tk.BooleanVar(value=self.hotkey_on)
-        wm.add_checkbutton(label=self.tr("menu_hotkey"),
-                           variable=self.hotkey_var,
-                           command=self._toggle_hotkey)
-        wm.add_command(label=self.tr("settings_hotkeys"),
-                       command=self._hotkey_settings)
-        self.sound_var = tk.BooleanVar(value=self.sound_on)
-        wm.add_checkbutton(label=self.tr("menu_sound"),
-                           variable=self.sound_var,
-                           command=self._toggle_sound)
-        sm = tk.Menu(wm, tearoff=0, font=_menu_font(10))
-        self.sound_choice_var = tk.StringVar(value=self.sound_choice)
-        for key in SOUND_KEYS:
-            sm.add_radiobutton(label=self.tr("sound_" + key), value=key,
-                               variable=self.sound_choice_var,
-                               command=lambda k=key: self._pick_sound(k))
-        sm.add_radiobutton(label=self.tr("sound_custom"), value="custom",
-                           variable=self.sound_choice_var,
-                           command=self._pick_custom_sound)
-        sm.add_separator()
-        self.sound_volume_var = tk.IntVar(value=self.sound_volume)
-        vm = tk.Menu(sm, tearoff=0, font=_menu_font(10))
-        for vv in (25, 50, 75, 100):
-            vm.add_radiobutton(label="%d%%" % vv, value=vv,
-                               variable=self.sound_volume_var,
-                               command=lambda n=vv: self._set_sound_volume(n))
-        sm.add_cascade(label=self.tr("menu_sound_volume"), menu=vm)
-        wm.add_cascade(label=self.tr("menu_sound_pick"), menu=sm)
-        wm.add_separator()
-        self.auto_update_var = tk.BooleanVar(value=self.auto_check_update)
-        wm.add_checkbutton(label=self.tr("menu_auto_update"),
-                           variable=self.auto_update_var,
-                           command=self._toggle_auto_update)
-        wm.add_command(label=self.tr("menu_check_update"),
-                       command=lambda: self._check_updates(manual=True))
-        wm.add_command(label=self.tr("menu_mirror"),
-                       command=self._mirror_settings)
-        im = tk.Menu(wm, tearoff=0, font=_menu_font(10))
-        self.interval_var = tk.IntVar(value=self.update_check_hours)
-        for hh in (6, 12, 24):
-            im.add_radiobutton(label="%dh" % hh, value=hh,
-                               variable=self.interval_var,
-                               command=lambda h=hh: self._set_interval(h))
-        wm.add_cascade(label=self.tr("menu_update_interval"), menu=im)
-        m.add_cascade(label=self.tr("menu_window"), menu=wm)
-
-        # ---- 其他 ----
-        m.add_separator()
-        m.add_command(label=self.tr("menu_settings"),
-                      command=self._settings_hub)
-        m.add_command(label=self.tr("menu_greet"), command=self._greet)
-        m.add_command(label=self.tr("menu_history"), command=self._show_history)
-        m.add_command(label=self.tr("menu_about"), command=self._about)
-        m.add_command(label=self.tr("menu_lang"), command=self._toggle_lang)
-        m.add_separator()
-        m.add_command(label=self.tr("menu_exit"), command=self.quit)
-        self.menu = m
+        _menu.build_menu(self)
 
     def _do_act(self, sem):
         self.play_semantic(sem, on_done=self._idle_next)
@@ -3436,6 +3606,29 @@ class ClippyPet:
     def _about(self):
         self.say(self.tr("about"), auto_hide_ms=8000)
 
+    def _export_diagnostics(self):
+        """导出诊断包（日志 + 脱敏设置 + 环境信息）方便反馈问题。"""
+        from tkinter import filedialog
+        default = "ClippyPet-diagnostics-%s.zip" % time.strftime(
+            "%Y%m%d-%H%M%S")
+        try:
+            target = filedialog.asksaveasfilename(
+                title=self.tr("menu_export_diag"), defaultextension=".zip",
+                initialfile=default, filetypes=[("ZIP", "*.zip")])
+        except Exception:
+            target = ""
+        if not target:
+            return
+        try:
+            export_diagnostics_zip(target)
+            _diag("DIAG-EXPORT %s" % target)
+            self.say(self.tr("diag_exported", path=target),
+                     auto_hide_ms=8000)
+        except Exception as e:
+            logger.exception("diagnostics export failed")
+            self.say(self.tr("diag_export_fail", err=_short_err(e)),
+                     auto_hide_ms=8000)
+
     # ---------- OTA 更新（GitHub Releases） ----------
     # ---------- v0.3.0 设置扩容 / 单实例唤起 ----------
     def _entry_dialog(self, title, initial, on_cancel=None):
@@ -3603,6 +3796,76 @@ class ClippyPet:
             pass
         self.say(self.tr("wake_msg"), auto_hide_ms=4000)
         self.play(self._a("wave"), on_done=self._idle_next)
+        self.root.after(60, self._resume_after_unhide)
+
+    def _listen_session(self):
+        """启动锁屏/休眠/恢复监听（失败静默降级，不影响主功能）。"""
+        if sys.platform != "win32":
+            return
+        try:
+            lsn = _session.SessionListener(self._session_q)
+            if lsn.start():
+                self._session_listener = lsn
+                _diag("SESSION-LISTENER started")
+        except Exception:
+            logger.exception("session listener failed")
+
+    def _stop_session_listener(self):
+        lsn = getattr(self, "_session_listener", None)
+        if lsn is not None:
+            try:
+                lsn.stop()
+            except Exception:
+                pass
+            self._session_listener = None
+
+    def _session_pump(self):
+        try:
+            while True:
+                self._on_session_event(self._session_q.get_nowait())
+        except queue.Empty:
+            pass
+        except Exception:
+            logger.exception("session pump failed")
+
+    def _on_session_event(self, ev):
+        _diag("SESSION-EVENT %s" % ev)
+        now = time.time()
+        if ev in ("lock", "suspend"):
+            self._session_locked = True
+            if not getattr(self, "_session_suspend_ts", 0.0):
+                self._session_suspend_ts = now
+        elif ev in ("unlock", "resume"):
+            self._session_locked = False
+            self._after_system_resume()
+
+    def _after_system_resume(self):
+        """锁屏解除/休眠恢复：重算 DPI/位置、重排提醒、顺延番茄钟并恢复动画。"""
+        now = time.time()
+        ts = getattr(self, "_session_suspend_ts", 0.0) or 0.0
+        delta = max(0.0, now - ts) if ts else 0.0
+        self._session_suspend_ts = 0.0
+        _diag("SYSTEM-RESUME delta=%.1fs" % delta)
+        if delta >= 5.0 and getattr(self, "pomo_running", False):
+            try:
+                self.pomo_end_ts = getattr(self, "pomo_end_ts", now) + delta
+            except Exception:
+                pass
+            if getattr(self, "pomo_job", None) is None:
+                self._tick_pomodoro()
+        for fn in (self._recheck_display, self._refresh_dpi,
+                   self._reschedule_all):
+            try:
+                fn()
+            except Exception:
+                logger.exception("resume refresh failed")
+        if not getattr(self, "_dnd_active", False) and getattr(
+                self, "dnd_on", False):
+            try:
+                self._check_fullscreen()
+            except Exception:
+                pass
+        self._resume_after_unhide()
 
     # ---------- 托盘图标（pystray，可选） / 设置中心 ----------
     def _tray_init(self):
@@ -3747,6 +4010,7 @@ class ClippyPet:
                         self.root.wm_attributes("-topmost", True)
                     self.root.after(150, self._drain_bubbles)
                     self.root.after(200, self._flush_pending_ota)
+                    self.root.after(60, self._resume_after_unhide)
             else:
                 self._tray_hidden = True
                 if self.bubble is not None:
@@ -3875,7 +4139,7 @@ class ClippyPet:
         state = {"pct": 0, "shown": -10}
 
         def work():
-            release = self._ota or _fetch_release_latest()
+            release = self._ota or _fetch_release_latest(self.update_mirror)
             assets = release.get("assets") or []
             want = "ClippyPet-skin-%s.zip" % sid
             zipa = next((a for a in assets
@@ -3887,32 +4151,41 @@ class ClippyPet:
                          in ("sha256sums.txt", "sha256.txt")), None)
             dest = os.path.join(UPDATE_STAGE_DIR, want)
             os.makedirs(UPDATE_STAGE_DIR, exist_ok=True)
-            urls = [str(zipa["browser_download_url"])]
-            mir = _apply_mirror(urls[0], self.update_mirror)
-            if mir != urls[0]:
-                urls.append(mir)
-            last = None
-            for u in urls:
-                try:
-                    _download_to(
-                        u, dest,
-                        progress_cb=lambda p: state.__setitem__("pct", p),
-                        keep_part_on_error=True)
-                    break
-                except Exception as e:
-                    last = e
-            else:
-                raise last
+            url = str(zipa.get("browser_download_url") or "")
+
+            def fetch():
+                _download_asset(
+                    url, dest, self.update_mirror,
+                    progress_cb=lambda p: state.__setitem__("pct", p),
+                    keep_part_on_error=True)
+
+            fetch()
             expected = _expected_digest(zipa)
             if not expected and sums and sums.get("browser_download_url"):
                 try:
                     sp = os.path.join(UPDATE_STAGE_DIR, "SHA256SUMS.txt")
-                    _download_to(str(sums["browser_download_url"]), sp)
+                    _download_asset(str(sums["browser_download_url"]), sp,
+                                    self.update_mirror,
+                                    keep_part_on_error=True)
                     with open(sp, encoding="utf-8", errors="replace") as f:
                         expected = _expected_sha256(f.read(), want)
                 except Exception:
                     logger.exception("skin sums download failed")
-            return _install_skin_zip(dest, sid, expected)
+            if not expected:
+                # fail-closed：缺哈希不允许安装未校验的皮肤包
+                raise RuntimeError("checksum unavailable (sha256): %s" % want)
+            if _sha256_of(dest) != expected:
+                _diag("SKIN-SHA-MISMATCH retry %s" % sid)
+                for pth in (dest, dest + ".part"):
+                    try:
+                        os.unlink(pth)
+                    except OSError:
+                        pass
+                state["pct"] = 0
+                state["shown"] = -10
+                fetch()
+            return _install_skin_zip(dest, sid, expected,
+                                     require_expected=True)
 
         def poll():
             if not self._skin_downloading:
@@ -4085,7 +4358,8 @@ class ClippyPet:
                 return
             self._notify_ota_available()
 
-        self._bg_call(_fetch_release_latest, on_done)
+        self._bg_call(lambda: _fetch_release_latest(self.update_mirror),
+                      on_done)
 
     def _on_ota_page(self):
         self._ota_pending = False
@@ -4118,15 +4392,21 @@ class ClippyPet:
             self._ota_say(self.tr("ota_manual_only"), auto_hide_ms=6000)
             self._on_ota_page()
             return
-        if os.path.isdir(os.path.join(
-                os.path.dirname(os.path.abspath(sys.executable)),
-                "_internal")):
-            # onedir 安装：单文件覆盖会弄脏目录结构，改引导下载目录包
-            _diag("OTA-ONEDIR refuse overwrite")
-            self._ota_say(self.tr("ota_onedir_page"), auto_hide_ms=8000)
-            self._on_ota_page()
-            return
         exe, sums = _pick_update_assets(info)
+        if _is_onedir_install():
+            # onedir：下载目录包 → 解压 → 辅助脚本就地替换 exe/_internal（失败回滚）
+            zipa = _pick_onedir_asset(info)
+            app_dir = os.path.dirname(os.path.abspath(sys.executable))
+            parent = os.path.dirname(app_dir)
+            if zipa is None or not zipa.get("browser_download_url") \
+                    or not os.access(parent, os.W_OK):
+                _diag("OTA-ONEDIR page (no dir zip or parent readonly)")
+                self._ota_say(self.tr("ota_onedir_page"), auto_hide_ms=8000)
+                self._on_ota_page()
+                return
+            self._update_busy = True
+            self._ota_download_dir(info["tag"], zipa, sums)
+            return
         target_dir = os.path.dirname(os.path.abspath(sys.executable))
         if exe is None or not exe.get("browser_download_url") \
                 or not os.access(target_dir, os.W_OK):
@@ -4309,11 +4589,174 @@ class ClippyPet:
         self._ota_say(self.tr("ota_restarting"), auto_hide_ms=4000)
         self.root.after(1200, self._quit_for_update)
 
+    def _ota_download_dir(self, tag, zipa, sums):
+        """onedir 更新：下载目录包 zip → 校验哈希 → 解压到暂存目录。"""
+        name = str(zipa.get("name") or "ClippyPet-update-windows-dir.zip")
+        url = str(zipa.get("browser_download_url") or "")
+        _diag("OTA-DIR-DL start tag=%s url=%s" % (tag, url))
+        cancel = threading.Event()
+        self._ota_cancel_event = cancel
+        dl_buttons = [(self.tr("ota_btn_cancel"), "ota_cancel")]
+        self._ota_say(self.tr("ota_downloading", n=tag.lstrip("vV"), pct=0),
+                      buttons=dl_buttons, auto_hide_ms=None)
+        state = {"pct": 0, "shown": -10, "tries": 0}
+        urls = [url] if _is_allowed_update_url(url) else []
+        mirrored = _apply_mirror(url, self.update_mirror)
+        if mirrored != url and mirrored not in urls:
+            urls.append(mirrored)
+        if not urls:
+            self._update_busy = False
+            self._ota_say(self.tr("ota_dl_fail", err="untrusted url"),
+                          auto_hide_ms=8000)
+            return
+
+        def work():
+            os.makedirs(UPDATE_STAGE_DIR, exist_ok=True)
+            dest = os.path.join(UPDATE_STAGE_DIR, name)
+
+            def fetch():
+                last = None
+                for u in urls:
+                    state["tries"] += 1
+                    try:
+                        _download_to(
+                            u, dest,
+                            progress_cb=lambda p:
+                            state.__setitem__("pct", p),
+                            cancel=cancel, keep_part_on_error=True)
+                        return
+                    except Exception as e:
+                        last = e
+                        logger.warning("dir download failed (%s): %s", u, e)
+                raise last
+
+            fetch()
+            expected = _expected_digest(zipa)
+            if not expected and sums and sums.get("browser_download_url"):
+                sums_url = str(sums["browser_download_url"])
+                try:
+                    if not _is_allowed_update_url(sums_url):
+                        raise RuntimeError("unsafe checksum url")
+                    sp = os.path.join(UPDATE_STAGE_DIR, "SHA256SUMS.txt")
+                    _download_to(sums_url, sp, cancel=cancel)
+                    with open(sp, encoding="utf-8", errors="replace") as f:
+                        expected = _expected_sha256(f.read(), name)
+                except Exception:
+                    logger.exception("SHA256SUMS download failed")
+            if not expected:
+                raise RuntimeError("checksum unavailable (sha256): %s" % name)
+            if _sha256_of(dest) != expected:
+                _diag("OTA-DIR-SHA-MISMATCH retry %s" % name)
+                for pth in (dest, dest + ".part"):
+                    try:
+                        os.unlink(pth)
+                    except OSError:
+                        pass
+                state["pct"] = 0
+                state["shown"] = -10
+                fetch()
+                if _sha256_of(dest) != expected:
+                    raise RuntimeError("sha256 mismatch: %s" % name)
+            stage = os.path.join(UPDATE_STAGE_DIR, "dir_stage")
+            shutil.rmtree(stage, ignore_errors=True)
+            _safe_extract_zip(dest, stage)
+            inner_root = inner_exe = None
+            for root, dirs, files in os.walk(stage):
+                if "_internal" in dirs:
+                    exes = [fn for fn in files
+                            if fn.lower().endswith(".exe")
+                            and "clippypet" in fn.lower()]
+                    if exes:
+                        inner_root, inner_exe = root, exes[0]
+                        break
+            if not inner_root:
+                raise RuntimeError("update zip missing app dir")
+            app_dir = os.path.dirname(os.path.abspath(sys.executable))
+            _diag("OTA-DIR staged=%s new=%s" % (inner_root, inner_exe))
+            return {"staged_dir": inner_root, "app_dir": app_dir,
+                    "new_exe": os.path.join(app_dir, inner_exe),
+                    "zip_path": dest}
+
+        def poll():
+            if not self._ota_downloading:
+                return
+            if state["pct"] - state["shown"] >= 10:
+                state["shown"] = state["pct"]
+                txt = self.tr("ota_downloading", n=tag.lstrip("vV"),
+                              pct=state["pct"])
+                if state["tries"] > 1:
+                    txt += "\n（第 %d/%d 次尝试）" % (state["tries"],
+                                                  len(urls))
+                self._ota_say(txt, buttons=dl_buttons, auto_hide_ms=None)
+            self.root.after(600, poll)
+
+        def on_done(result, err):
+            self._ota_downloading = False
+            self._update_busy = False
+            self._ota_cancel_event = None
+            if err is not None:
+                logger.warning("Update dir download failed: %s", err)
+                _diag("OTA-DIR-DL-FAIL %s" % _short_err(err))
+                low = str(err).lower()
+                if "cancelled" in low:
+                    self._ota_say(self.tr("ota_cancelled"),
+                                  auto_hide_ms=4000)
+                elif ("sha256" in low or "checksum" in low
+                      or "unsafe zip" in low):
+                    self._ota_say(self.tr("ota_verify_fail"),
+                                  auto_hide_ms=8000)
+                else:
+                    self._ota_say(self.tr("ota_dl_fail",
+                                          err=_short_err(err)),
+                                  auto_hide_ms=8000)
+                    self._on_ota_page()
+                return
+            self._ota_install_dir(tag, result)
+
+        self._ota_downloading = True
+        self._bg_call(work, on_done)
+        self.root.after(600, poll)
+
+    def _ota_install_dir(self, tag, result):
+        """启动 onedir 目录更新辅助脚本并退出本进程。"""
+        if self._dnd_active or self._quitting:
+            return
+        try:
+            lock = os.path.join(UPDATE_STAGE_DIR, "install.lock")
+            if os.path.exists(lock) and \
+                    time.time() - os.path.getmtime(lock) > 600:
+                os.unlink(lock)
+            pend = os.path.join(UPDATE_STAGE_DIR, "pending_update.txt")
+            with open(pend, "w", encoding="utf-8") as f:
+                f.write("%s\n%s\n" % (APP_VERSION, tag))
+            helper = _update_helper.write_dir_update_helper(
+                result["staged_dir"], result["app_dir"],
+                os.path.abspath(sys.executable), result["new_exe"],
+                stage_dir=UPDATE_STAGE_DIR, app_version=APP_VERSION,
+                autostart_key=AUTOSTART_KEY,
+                autostart_name_default=AUTOSTART_NAME,
+                old_pid=os.getpid(), autostart=self.autostart_on)
+            proc = subprocess.Popen(
+                ["cmd", "/c", helper],
+                creationflags=subprocess.CREATE_NO_WINDOW,
+                close_fds=True, env=_clean_child_env())
+            _diag("OTA-DIR-HELPER launched cmdpid=%s new=%s"
+                  % (proc.pid, os.path.basename(result["new_exe"])))
+        except Exception as e:
+            logger.exception("dir update helper launch failed: %s", e)
+            self._ota_say(self.tr("ota_dl_fail", err=_short_err(e)),
+                          auto_hide_ms=8000)
+            self._on_ota_page()
+            return
+        self._ota_say(self.tr("ota_restarting"), auto_hide_ms=4000)
+        self.root.after(1200, self._quit_for_update)
+
     def _quit_for_update(self):
         """不播再见动画：尽快退出，让辅助脚本能覆盖 exe。"""
         _diag("OTA-QUIT-FOR-UPDATE")
         self._quitting = True
         self._ota_downloading = False
+        self._stop_session_listener()
         self._stop_hotkey_poll()
         for job in (self.water_job, self.exercise_job, self.pomo_job,
                     self._dnd_job, self._ota_job,
@@ -4346,6 +4789,7 @@ class ClippyPet:
                   % (hits, misses, 100.0 * hits / (hits + misses),
                      len(self._cache), self._cache_limit))
         self._quitting = True
+        self._stop_session_listener()
         self._stop_hotkey_poll()
         if getattr(self, "_tray", None) is not None:
             try:
@@ -4377,6 +4821,7 @@ class ClippyPet:
             self.play_semantic("goodbye", on_done=self._do_exit, full=True, priority=20)
 
     def _do_exit(self):
+        self._stop_session_listener()
         self._stop_hotkey_poll()
         try:
             self.root.destroy()

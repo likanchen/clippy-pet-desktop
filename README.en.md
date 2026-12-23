@@ -1,6 +1,6 @@
 # Clippy Desktop Pet
 
-A desktop pet based on official assistant assets from **Office 2003 and Microsoft Bob**: water/exercise reminders, Pomodoro timer, global hotkey animations, and 10 official character skins. All animations are frame-by-frame reproductions of the originals with natural transitions.
+A desktop pet based on official assistant assets from **Office 2003 and Microsoft Bob**: water/exercise/eye-rest reminders, scheduled reminders, a to-do list, Pomodoro timer, global hotkey animations and custom action hotkeys, 10 official character skins, and three bubble themes. All animations are frame-by-frame reproductions of the originals with natural transitions.
 
 > [简体中文](README.md) | English
 
@@ -26,7 +26,11 @@ This project uses **DeepSeekV4-Flash-0731** for vibe coding.
 - Right-click menu to **toggle**, **set the interval** (Clippy-style bubble dialog), and configure the **snooze duration** (1–180 min)
 - **Quiet hours**: configurable start/end hour (across midnight, e.g. 22:00–08:00); reminders are silently deferred. Also supports a temporary pause for 30 min / 1 h / 2 h
 - **Reminder history**: right-click "Reminder history" lists the last 6 reminders/update notices (last 30 kept across restarts)
+- **Scheduled reminders**: right-click "Schedules" to add daily / weekday / weekend reminders (`HH:MM` + text, up to 20), toggle each one, remove or clear all; fires `Alert` with a desktop bubble
+- **Health mode**: one click enables "water 45 min + exercise 60 min + eye rest 20 min"; eye rest follows the 20-20-20 rule (20 min by default; 20/30/45/60 min options) with snooze
+- **To-do list**: add to-dos (up to 50), complete / reopen / clear completed / view; plays a happy animation when everything is done
 - Silently skipped during fullscreen DND and deferred to the next cycle
+- After lock/sleep resume, reminders are rescheduled, Pomodoro remaining time is corrected and DPI/window position refreshed
 
 ### 🍅 Pomodoro
 - 25 min work + 5 min break by default (configurable 1–180 min)
@@ -44,6 +48,14 @@ This project uses **DeepSeekV4-Flash-0731** for vibe coding.
   | Ctrl+Shift+P | Processing |
 - Toggle via right-click "⌨Global hotkey animations" (off by default); animations have a timeout guard so they never loop forever
 
+### 🎯 Custom Action Hotkeys
+- Right-click "Appearance → Action hotkeys" to enable global action hotkeys and bind 8 actions:
+  Pomodoro toggle, sound toggle, fullscreen DND toggle, screenshot (Win+PrintScreen), lock screen,
+  open URL, open app/file, run local script (`.bat` / `.cmd` / `.ps1`)
+- Combos require at least one modifier; conflicts with animation hotkeys are reported inside the bubble;
+  missing/invalid targets never run; script targets show an extra confirmation warning
+- See [docs/action-hotkeys.md](docs/action-hotkeys.md) (Chinese)
+
 ### 🖥 Display Controls
 - **Always on top** (default on)
 - **Fullscreen DND**: auto-hides the pet and silences reminders when a true fullscreen app is detected (video/game/presentation), auto-restores on exit; **takes priority over always-on-top** — hides even when pinned, including Chrome F11 fullscreen
@@ -51,6 +63,8 @@ This project uses **DeepSeekV4-Flash-0731** for vibe coding.
 - **Resize**: 100% – 400%
 - **Remember window position**: saved after dragging and restored at startup, clamped into the virtual desktop across monitors
 - **High-DPI & multi-monitor**: per-monitor DPI awareness; bubbles always follow the monitor the pet is actually on; moving across monitors with different scaling or changing system scale recomputes sizes, frames and fonts automatically
+- **Bubble themes**: Appearance → Bubble theme: classic cream / dark / light, applied to message, settings, input, hotkey bubbles and the context menu
+- **Animation pauses while hidden in tray**: no per-frame decoding/rendering while hidden; resumes automatically from tray or after wake
 
 ### 🌐 Misc
 - **Chinese/English menu toggle**
@@ -60,14 +74,30 @@ This project uses **DeepSeekV4-Flash-0731** for vibe coding.
 - **Settings persistence**: all settings auto-saved to `settings.json` next to the exe/script (with a `.bak` backup, restored automatically if corrupt)
 - **Bubble priorities**: OTA prompts and button-bearing reminders / Pomodoro completion are not clobbered by ordinary toasts; ordinary messages wait in a queue
 - **Auto update**: right-click "Check for updates" / "Auto-check for updates", with 6/12/24 h interval and mirror prefix; the OTA bubble offers "Update now / Release page / Later"
+- **Update checks**: GitHub API supports ETag / `If-None-Match` (304 reuses cache); an API mirror is tried when direct access fails; stale cache is never served
+- **Skin download verification**: prefers the Release asset SHA256 digest, falls back to `SHA256SUMS.txt`; fails closed if neither is available; hash mismatch removes the file and retries once
+- **Automatic updates for onedir too**: downloads `-windows-dir.zip` → verifies → extracts → helper waits for the old process, backs up and replaces `_internal`/exe in place → verifies the new process starts; failure rolls back to the old version and writes a failure marker, success cleans up the old build
+- **Export diagnostics**: right-click "Export diagnostics…" produces a zip (version/platform/paths + redacted settings + rotated logs); custom sound keeps only its filename, mirror URL credentials stripped, reminder history excluded
+- **Log rotation**: diagnostic log rotates to `.1` after 1 MiB
 - Natural idle animation: each idle pose shows for 2.5–4.5 s, then transitions gracefully through the closing frames
+- **Phrase packs**: drop `phrases_zh.json` / `phrases_en.json` next to the exe or in the user data dir to override greeting/water/exercise/eye-rest phrases; right-click "Reload phrase packs" applies instantly. See [docs/phrases.md](docs/phrases.md) (Chinese)
 
 ## 🚀 Run
 
-### Option 1: Run the exe (recommended)
-Build output is the single file `dist/ClippyPet-v0.2.18.exe` (onefile) — double-click to run. **No Python needed**; the single file runs directly.
+### Option 1: Installer (recommended)
+Run `ClippyPet-v0.2.19-setup.exe` (Inno Setup; per-user install into
+`%LOCALAPPDATA%\Programs\ClippyPet`, no admin required): creates Start Menu shortcuts and
+optional desktop shortcut / launch-at-startup; uninstall from Settings → Apps or the Start Menu.
+The installed build uses the onedir layout: faster startup and automatic OTA updates.
+Winget manifests are generated and locally validated — see
+[packaging/winget/README.md](packaging/winget/README.md); once submitted to the winget
+community repo, `winget install likanchen.ClippyPet` will work.
 
-### Option 2: Run from source
+### Option 2: Portable builds
+- `ClippyPet-v0.2.19.exe` (onefile): double-click to run, **no Python needed**
+- `ClippyPet-v0.2.19-windows-dir.zip` (onedir): unzip and run; faster startup, in-place OTA updates
+
+### Option 3: Run from source
 ```bash
 pip install pillow pyinstaller
 python clippy_pet.py
@@ -80,39 +110,62 @@ Right-click the pet to open the context menu, structured as shown:
 
 ![Context menu](docs/images/context_menu.png)
 
-Water/exercise reminders (toggle + settings), Pomodoro (start/stop/settings), perform actions (filtered per skin), skin switcher, greet, about, always on top, fullscreen DND, launch at startup, global hotkey animations, language toggle, exit.
+Water/exercise reminders and intervals, health mode (water + exercise + eye rest), schedules, to-do list, Pomodoro (start/stop/settings), perform actions (filtered per skin), skin switcher, greet, appearance (always on top / click-through / bubble theme / action hotkeys / reset position), reminder history, export diagnostics, reload phrase packs, about, fullscreen DND, launch at startup, global hotkey animations, language toggle, exit.
 
 ## 🛠 Build the exe
 
 ```bash
-python -m PyInstaller --noconfirm --clean ClippyPet-v0.2.18.spec
+python -m PyInstaller --noconfirm --clean ClippyPet-v0.2.19.spec
+python -m PyInstaller --noconfirm --clean --distpath dist-dir ClippyPet-v0.2.19-dir.spec
+python make_installer.py --require      # requires Inno Setup 6 (ISCC.exe)
+python make_winget_manifest.py          # generate + locally validate winget manifests
 ```
-- Output: `dist/ClippyPet-v0.2.18.exe` (onefile, bundles all skin assets)
+- Outputs: `dist/ClippyPet-v0.2.19.exe` (onefile), `dist-dir/ClippyPet-v0.2.19/` (onedir),
+  `dist/ClippyPet-v0.2.19-setup.exe` (~47 MB installer)
 - Generate icon: `python make_icon.py` (creates `clippy.ico` from Clippy's first frame)
 - Settings and rotating error logs live in `%LOCALAPPDATA%\ClippyPet\`. On first launch, legacy settings beside the exe/source are migrated; the old file is retained.
+- Quality gates: `ruff` (E9/F/B) across all runtime/build scripts, `mypy` on 5 pure modules (`clippy_settings`, `clippy_ota`, `clippy_sound`, `clippy_update_helper`, `clippy_session`), Dependabot weekly for pip and Actions.
 
 ## 📁 Project Layout
 
 ```
 clippy-pet/
-├── clippy_pet.py            # Main program (animation engine + reminders + Pomodoro + hotkeys + menus)
+├── clippy_pet.py            # Main program (window/animation engine + tray/hotkeys/OTA/appearance)
+├── clippy_reminders.py      # Reminders/Pomodoro/health mode/eye rest/schedules/to-dos (mixin)
+├── clippy_actions.py        # Custom action hotkeys (target validation/config/execution)
+├── clippy_menu.py           # Context menu builder
+├── clippy_session.py        # Lock/sleep/wake listener (dedicated thread)
+├── clippy_settings.py       # Settings validation, migration, atomic write/backup
+├── clippy_ota.py            # Update checks (ETag/mirror/version compare/digest parsing)
+├── clippy_update_helper.py  # onefile/onedir OTA helper script generators
+├── clippy_sound.py          # Notification sound synthesis
+├── clippy_bubble.py         # Bubble/menu/input/hotkey/settings UI and themed rendering
+├── packaging/clippy_pet.iss # Inno Setup installer script
+├── make_installer.py        # Installer build
+├── make_winget_manifest.py  # Winget manifest generation/validation
 ├── assets/
 │   ├── <skin>/        # 10 skins: frames/*.png sprite frames + animations.json
 │   └── dl/skins/<skin>/     # Original official assets (agent.js + map.png)
 ├── extract_skins.py         # Skin extraction script (rebuilds assets/<skin>/ from raw assets)
-├── ClippyPet-v0.2.18.spec   # PyInstaller build config
+├── ClippyPet-v0.2.19.spec   # PyInstaller build config
+├── ClippyPet-v0.2.19-dir.spec  # onedir build config
 ├── make_icon.py             # exe icon generator
 ├── launch.py                # Background launcher (Task Scheduler based, survives terminal cleanup)
 ├── run_clippy-pet.bat       # No-console startup script (via Task Scheduler)
+├── docs/                    # Screenshots, action-hotkey/phrase docs, phrase pack examples
+├── packaging/winget/        # Winget manifests and submission notes
 └── tests/
-    ├── test_optimizations.py  # Desktop-free regression tests (unittest, 23 cases)
+    ├── test_*.py              # Desktop-free regression tests (unittest, 204 cases)
     ├── smoke_test.py          # Desktop smoke test (assets/animation FSM/reminders/Pomodoro)
+    ├── visual_regression.py   # 1x–2x + three themes visual regression (22 baselines)
+    ├── ota_e2e.py             # Real-exe OTA end-to-end (onefile success/rollback + onedir)
+    ├── new_features_ui.py     # New-feature real Tk regression (session/schedules/health/todos/action hotkeys/theme/phrases/diagnostics)
     └── *_test.py              # Other Windows/Tk desktop tests (hotkey, dnd, skin switch, frozen, ...)
 ```
 
 ## ⚙️ Configuration
 
-All settings are saved to `settings.json` **next to the program** automatically when changed via menus or reminder bubbles (next to the exe for packaged builds, next to the script for source runs; language, skin, zoom, pin, DND, hotkey toggle, notification sounds, reminder intervals, Pomodoro durations, etc.). You may also edit the file directly (quit the app first). Settings from older versions stored in `%LOCALAPPDATA%\ClippyPet\settings.json` are migrated automatically on first launch; logs still go to `clippy.log` in that directory.
+All settings are saved to `settings.json` **next to the program** automatically when changed via menus or reminder bubbles (next to the exe for packaged builds, next to the script for source runs, `%LOCALAPPDATA%\Programs\ClippyPet` for the installer). Fields include language, skin, zoom, pin, DND, hotkey/action-hotkey config, sounds, reminder intervals, eye-rest interval, Pomodoro durations, bubble theme, schedules and to-dos; values are validated by type/range before saving. You may also edit the file directly (quit the app first). Settings from older versions stored in `%LOCALAPPDATA%\ClippyPet\settings.json` are migrated automatically on first launch; logs go to `clippy.log` and `pet_diag.log` in that directory (rotated after 1 MiB).
 
 ## 📦 Asset Source
 
@@ -125,17 +178,33 @@ Switch/exit animations take priority over ordinary actions. Failed skin loads re
 
 Fullscreen DND pauses animation decoding/rendering and dismisses bubbles while reminder/Pomodoro timers continue. Animation resumes on restore. Asset tools and the app use `assets/<skin>/`; releases bundle only the ten runtime `frames/` directories and animation JSON files, excluding originals, legacy copies and HD intermediates. Invalid settings fall back to defaults, saves use atomic replacement, and failures are logged to `clippy.log` in the user data directory.
 
+While hidden in the tray, `_step` returns immediately without per-frame decoding/rendering; it resumes on unhide, wake, or unlock. Lock/sleep time does not count toward Pomodoro work: on resume `pomo_end_ts` is shifted by the elapsed suspension, reminders are rescheduled, and DPI/position are refreshed. Update checks use an ETag cache with an API mirror; failed checks never serve stale cache; skin downloads enforce SHA256 (fail closed if unavailable). Schedules and to-dos are capped at 20 / 50; settings validation filters invalid times, duplicate/out-of-range weekdays and corrupt entries.
+
 Run deterministic tests without a desktop:
 
 ```bash
 python -m unittest discover -s tests -v
+python -m ruff check clippy_pet.py clippy_bubble.py clippy_ota.py clippy_win.py clippy_settings.py clippy_update_helper.py clippy_sound.py clippy_session.py clippy_reminders.py clippy_actions.py clippy_menu.py make_artifacts.py make_installer.py make_winget_manifest.py make_release.py
+python -m mypy
 ```
 
 Run the `*_test.py` Windows/Tk desktop scripts under `tests/` as separate processes (e.g. `python tests\smoke_test.py`).
 
+Real-window / packaged regressions (desktop session required):
+
+```bash
+python -X utf8 tests\smoke_test.py
+python -X utf8 tests\run_legacy_ui.py       # 13 Tk regression scripts (incl. new feature probe)
+python -X utf8 tests\visual_regression.py   # 22 baselines at 1x/1.25x/1.5x/2x + themes
+python -X utf8 tests\ota_e2e.py             # needs built dist/ClippyPet-vX.exe (and onedir)
+```
+
 ## Dual packages & update notes
 
-- **Dual packages**: `ClippyPet-v0.2.18-windows.zip` is the single-file onefile build (double-click to run; the OTA upgrade target); `ClippyPet-v0.2.18-windows-dir.zip` is the onedir build (no per-launch extraction, faster startup). **Recommended for daily use: the onedir build** — onefile extracts ~24 MB to a temp dir on every launch (2–4 s extra on slow disks), while onedir unpacks once and starts noticeably faster; downloaded skins also sit next to the exe. Pick onefile only when you truly need a single portable file.
-- **Update mirror**: If GitHub is unreachable, set a mirror prefix in `settings.json`, e.g. `"update_mirror": "https://ghproxy.net"`; downloads fall back to the mirror automatically.
-- **Community translation**: Drop `tr_zh.json` / `tr_en.json` next to the exe (or in the user data dir) to override built-in strings.
+- **Dual packages**: `ClippyPet-v0.2.19-windows.zip` is the single-file onefile build (double-click to run; supports versioned-exe OTA); `ClippyPet-v0.2.19-windows-dir.zip` is the onedir build (no per-launch extraction, faster startup; supports in-place OTA). **Recommended for daily use: the onedir build or the installer** — onefile extracts ~24 MB to a temp dir on every launch (2–4 s extra on slow disks), while onedir unpacks once and starts noticeably faster; downloaded skins also sit next to the exe. Pick onefile only when you truly need a single portable file.
+- **Installer**: `ClippyPet-v0.2.19-setup.exe` (Inno Setup) installs the same content to `%LOCALAPPDATA%\Programs\ClippyPet`, per-user with optional launch-at-startup; uninstall removes Start Menu/desktop shortcuts and the startup entry. Silent install/uninstall tested locally.
+- **Automatic updates for both packages**: onefile downloads and replaces a versioned exe; onedir downloads `-windows-dir.zip`, verifies it, replaces `_internal` in place, and rolls back on failure with `update_failed.txt`; old exe / staging dirs are cleaned after success.
+- **Update mirror**: If GitHub is unreachable, set a mirror prefix in `settings.json`, e.g. `"update_mirror": "https://ghproxy.net"`; update checks fall back to `<mirror>/<api-url>` and downloads / `SHA256SUMS` retry via the mirror automatically.
+- **Community translation**: Drop `tr_zh.json` / `tr_en.json` next to the exe (or in the user data dir) to override built-in strings; `phrases_zh.json` / `phrases_en.json` override phrase lists (see [docs/phrases.md](docs/phrases.md), Chinese).
+- **winget**: manifests live in `packaging/winget/` and pass local `winget validate`; submission to the upstream repo requires a PR from your own fork per [packaging/winget/README.md](packaging/winget/README.md) (not auto-submitted).
 - **Signing notice**: Builds are unsigned by default; SmartScreen/Defender may warn on first run - choose "Run anyway" or allow-list it. Unrelated to file integrity. If the repository configures `WINDOWS_CERT_PFX` (base64 `.pfx`) and `WINDOWS_CERT_PASSWORD` secrets, the release workflow signs the builds with Authenticode automatically.

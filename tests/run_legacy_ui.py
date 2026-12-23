@@ -24,6 +24,7 @@ SCRIPTS = [
     "reminder_settings_test.py",
     "idle_anim_test.py",
     "dnd_pin_test.py",
+    "new_features_ui.py",
 ]
 
 

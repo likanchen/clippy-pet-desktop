@@ -15,7 +15,7 @@ from unittest.mock import Mock, patch
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 import clippy_pet as cp
-from tests._helpers import Scheduler, drain_until
+from tests._helpers import Scheduler
 
 
 class FakeRoot:
@@ -683,6 +683,7 @@ class SkinThumbTests(unittest.TestCase):
 
 class SkinDownloadCompletionTests(unittest.TestCase):
     def test_success_shows_100pct_and_switches(self):
+        import hashlib
         x = pet()
         x._ota = None
         x.ota_dismissed = ""
@@ -690,10 +691,12 @@ class SkinDownloadCompletionTests(unittest.TestCase):
         x._set_skin = Mock()
         x.tr = Mock(side_effect=lambda k, **kw: k)
         x._thumb_cache = {"genie": "stale-placeholder"}
+        payload = b"genie-skin-payload"
+        digest = hashlib.sha256(payload).hexdigest()
         release = {"assets": [{
             "name": "ClippyPet-skin-genie.zip",
             "browser_download_url": "https://github.com/x/y.zip",
-            "digest": "sha256:" + "a" * 64}]}
+            "digest": "sha256:" + digest}]}
 
         def fake_bg(fn, done):
             done(fn(), None)
@@ -702,6 +705,8 @@ class SkinDownloadCompletionTests(unittest.TestCase):
                     keep_part_on_error=False):
             if progress_cb:
                 progress_cb(50)
+            with open(dest, "wb") as f:
+                f.write(payload)
             return dest
 
         with tempfile.TemporaryDirectory() as td, \
@@ -835,12 +840,13 @@ class CancelReturnsToSettingsTests(unittest.TestCase):
             def __init__(self, *args, **kw):
                 calls["cancel"] = kw.get("on_cancel")
 
-        with patch.object(cp, "SettingsDialog", FakeDialog):
+        import clippy_reminders
+        with patch.object(clippy_reminders, "SettingsDialog", FakeDialog):
             cp.ClippyPet._water_settings(x, from_menu=True)
             self.assertTrue(callable(calls["cancel"]))
             calls["cancel"]()
         x._settings_hub.assert_called_once()
-        with patch.object(cp, "SettingsDialog", FakeDialog):
+        with patch.object(clippy_reminders, "SettingsDialog", FakeDialog):
             cp.ClippyPet._water_settings(x)
         self.assertIsNone(calls["cancel"])
 

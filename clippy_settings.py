@@ -3,6 +3,7 @@
 import json
 import logging
 import os
+import re
 import shutil
 import tempfile
 
@@ -10,19 +11,21 @@ logger = logging.getLogger("clippy_pet")
 
 
 def validate_settings(data, *, skins, zoom_steps, sound_keys, default_hotkeys,
-                      hk_mod_keys, key_vk):
+                      hk_mod_keys, key_vk, action_hotkeys=()):
     """Normalize external JSON before any values reach Tk or timers."""
     if not isinstance(data, dict):
         return {}
     out = {}
     for key in ("pin_on", "dnd_on", "water_enabled", "exercise_enabled",
                 "hotkey_on", "sound_on", "auto_check_update", "quiet_enabled",
-                "quiet2_enabled"):
+                "quiet2_enabled", "eye_enabled", "action_hotkey_on"):
         if type(data.get(key)) is bool:
             out[key] = data[key]
     for key, choices in (("lang", ("zh", "en")),
                          ("skin", tuple(s[0] for s in skins)),
-                         ("sound_choice", tuple(sound_keys) + ("custom",))):
+                         ("sound_choice", tuple(sound_keys) + ("custom",)),
+                         ("bubble_theme",
+                          ("classic", "dark", "light"))):
         if isinstance(data.get(key), str) and data[key] in choices:
             out[key] = data[key]
     for key in ("last_update_check", "ota_dismissed"):
@@ -49,21 +52,103 @@ def validate_settings(data, *, skins, zoom_steps, sound_keys, default_hotkeys,
     if type(zoom) in (int, float) and zoom in zoom_steps:
         out["zoom"] = zoom
     for key in ("water_interval_min", "exercise_interval_min",
-                "pomo_work_min", "pomo_break_min"):
+                "pomo_work_min", "pomo_break_min", "eye_interval"):
         if type(data.get(key)) is int and 1 <= data[key] <= 180:
             out[key] = data[key]
+
+    def _valid_combo(combo, require_mod=False):
+        if not isinstance(combo, dict):
+            return None
+        mods, key = combo.get("mods"), combo.get("key")
+        if (isinstance(mods, list) and all(isinstance(m, str) and
+                m in hk_mod_keys for m in mods) and isinstance(key, str)
+                and key_vk(key)):
+            if require_mod and not mods:
+                return None
+            return {"mods": list(dict.fromkeys(mods)), "key": key}
+        return None
+
     hotkeys = data.get("hotkey_map")
     if isinstance(hotkeys, dict):
         valid = {}
         for action, combo in hotkeys.items():
-            if action not in default_hotkeys or not isinstance(combo, dict):
+            if action not in default_hotkeys:
                 continue
-            mods, key = combo.get("mods"), combo.get("key")
-            if (isinstance(mods, list) and all(isinstance(m, str) and
-                    m in hk_mod_keys for m in mods) and isinstance(key, str)
-                    and key_vk(key)):
-                valid[action] = {"mods": list(dict.fromkeys(mods)), "key": key}
+            c = _valid_combo(combo)
+            if c:
+                valid[action] = c
         out["hotkey_map"] = valid
+    act_map = data.get("action_hotkey_map")
+    if isinstance(act_map, dict):
+        valid = {}
+        allowed = set(action_hotkeys)
+        for action, combo in act_map.items():
+            if action not in allowed:
+                continue
+            c = _valid_combo(combo, require_mod=True)
+            if c:
+                valid[action] = c
+        out["action_hotkey_map"] = valid
+    targets = data.get("action_targets")
+    if isinstance(targets, dict):
+        valid_t = {}
+        for action, target in targets.items():
+            if (action in set(action_hotkeys) and isinstance(target, str)
+                    and 0 < len(target) <= 500):
+                valid_t[action] = target
+        out["action_targets"] = valid_t
+    schedules = data.get("schedules")
+    if isinstance(schedules, list):
+        valid_s: list[dict] = []
+        for item in schedules[:20]:
+            if not isinstance(item, dict):
+                continue
+            tm = item.get("time")
+            text = item.get("text")
+            if not (isinstance(tm, str) and re.match(
+                    r"^([01]?\d|2[0-3]):[0-5]\d$", tm.strip())):
+                continue
+            if not (isinstance(text, str) and 0 < len(text.strip()) <= 120):
+                continue
+            days = item.get("days")
+            if isinstance(days, list):
+                days = sorted({d for d in days if isinstance(d, int)
+                               and 0 <= d <= 6})
+            if not days:
+                days = [0, 1, 2, 3, 4, 5, 6]
+            sid = item.get("id")
+            if type(sid) is not int:
+                sid = len(valid_s) + 1
+            valid_s.append({
+                "id": sid, "time": tm.strip(), "days": days,
+                "text": text.strip()[:120],
+                "enabled": (item.get("enabled")
+                            if type(item.get("enabled", True)) is bool
+                            else True),
+            })
+        out["schedules"] = valid_s
+    todos = data.get("todos")
+    if isinstance(todos, list):
+        valid_td: list[dict] = []
+        for item in todos[:50]:
+            if not isinstance(item, dict):
+                continue
+            text = item.get("text")
+            if not (isinstance(text, str) and 0 < len(text.strip()) <= 120):
+                continue
+            tid = item.get("id")
+            if type(tid) is not int:
+                tid = len(valid_td) + 1
+            created = item.get("created")
+            done = item.get("done", False)
+            if type(done) is not bool:
+                continue
+            valid_td.append({
+                "id": tid, "text": text.strip()[:120],
+                "done": done,
+                "created": created[:32] if isinstance(created, str) else "",
+            })
+        out["todos"] = valid_td
     vol = data.get("sound_volume")
     if type(vol) is int and 10 <= vol <= 100:
         out["sound_volume"] = vol

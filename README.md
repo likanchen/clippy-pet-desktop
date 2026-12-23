@@ -1,6 +1,6 @@
 # Clippy 桌面宠物
 
-基于 **Office 2003 和 Microsoft Bob 中官方素材**的桌面宠物：喝水/锻炼提醒、番茄钟、全局快捷键动画、10 款官方角色换肤。所有动画逐帧还原原版，动作自然衔接。
+基于 **Office 2003 和 Microsoft Bob 中官方素材**的桌面宠物：喝水/锻炼/护眼提醒、定时日程、待办清单、番茄钟、全局快捷键动画与自定义动作热键、10 款官方角色换肤、三套气泡主题。所有动画逐帧还原原版，动作自然衔接。
 
 > [English](README.en.md) | 简体中文
 
@@ -27,7 +27,11 @@
 - **安静时段**：可设置跨午夜的起止小时（如 22 时–8 时），时段内提醒静默顺延；也可临时暂停 30 分钟 / 1 小时 / 2 小时
 - **第二安静时段**：可再加一段独立安静区间（如 12–13 时），与第一时段叠加生效
 - **提醒历史**：右键「提醒历史」查看最近 6 条提醒/更新通知（保留最近 30 条，重启不丢）
+- **定时日程**：右键「定时日程」可添加每日 / 工作日 / 周末提醒（时间 `HH:MM` + 内容，最多 20 条），支持逐条开关、删除、清空；到点在桌面气泡提醒并播放 `Alert`
+- **健康模式**：一键开启「喝水 45 分 + 锻炼 60 分 + 护眼 20 分」；护眼提醒遵循 20-20-20 法则（默认每 20 分钟，可选 20/30/45/60 分钟），支持稍后提醒
+- **待办清单**：右键「待办清单」添加待办（最多 50 条）、完成 / 重新打开 / 清除已完成 / 查看；全部完成时会播放开心动画
 - 全屏免打扰期间静默跳过、顺延到下一周期
+- 锁屏 / 睡眠唤醒后自动重排全部提醒、校正番茄钟剩余时间并刷新 DPI 与窗口位置
 
 ### 🍅 番茄钟
 - 默认 25 分钟工作 + 5 分钟休息（可设置 1~180 分钟）
@@ -45,6 +49,14 @@
   | Ctrl+Shift+P | 处理中 |
 - 右键「⌨全局快捷键动画」开关（默认关闭）；动画有超时保险，不会无限播放
 
+### 🎯 自定义动作热键
+- 右键「外观 → 动作热键」启用全局动作热键，并分别为 8 类动作配置组合键：
+  番茄钟开关、提示音开关、全屏免打扰开关、截图（Win+PrintScreen）、锁屏、打开网址、
+  打开程序/文件、运行本地脚本（`.bat` / `.cmd` / `.ps1`）
+- 组合键必须带修饰键；与动画热键冲突时在气泡内提示并保留窗口；未配置目标或目标非法
+  时不会执行；脚本目标会额外提示确认
+- 详见 [docs/action-hotkeys.md](docs/action-hotkeys.md)
+
 ### 🖥 显示控制
 - **显示在最前**（置顶，默认开）
 - **全屏免打扰**：检测到真全屏应用（视频/游戏/演示）时自动隐藏宠物并静默提醒，退出全屏自动恢复；**优先级高于置顶**——全屏时即使置顶也隐藏（含 Chrome F11 全屏）
@@ -52,6 +64,8 @@
 - **调整大小**：100% ~ 400%
 - **记住窗口位置**：拖动结束后保存坐标，下次启动恢复并夹紧到当前多屏虚拟桌面内
 - **高 DPI 与多屏**：Per-monitor DPI awareness；气泡始终贴近宠物真实所在屏幕；在多块不同缩放的显示器间移动或系统缩放变化时自动重算尺寸、重建帧与字体
+- **气泡主题**：外观 → 气泡主题可选经典淡黄 / 深色 / 浅色，消息、设置、输入、快捷键气泡与右键菜单统一生效
+- **托盘隐藏时暂停动画**：隐藏宠物后不再驱动逐帧绘制，从托盘或唤醒恢复时自动继续
 
 ### 🌐 其他
 - **中英文菜单切换**
@@ -61,15 +75,30 @@
 - **设置持久化**：所有设置自动保存到 exe/脚本同目录的 `settings.json`（另存 `.bak` 备份，损坏时自动恢复），重启保持
 - **气泡优先级**：OTA 更新提示、带按钮的提醒与番茄钟完成提示不会被普通消息顶掉，普通消息自动排队
 - **自动更新**：右键「检查更新」/「自动检查更新」，或设置 6/12/24 小时间隔与镜像前缀；OTA 气泡带「立即更新 / 下载页 / 以后再说」；下载中可取消
+- **更新检查**：GitHub API 支持 ETag / `If-None-Match`（304 复用缓存）；直连失败时自动回退 API 镜像；全程不回退到过期缓存
+- **皮肤下载校验**：优先使用 Release asset 的 SHA256 digest（缺失时取 `SHA256SUMS.txt`）；两者都拿不到则失败关闭；哈希不符自动清除并重下一次
+- **onedir 版也支持自动更新**：下载 `-windows-dir.zip` → 校验 → 解压 → 辅助脚本等待旧进程退出 → 备份并就地替换 `_internal`/exe → 启动新版本校验；失败自动回滚旧版并写入失败标记，成功后清理旧版
+- **诊断导出**：右键「导出诊断信息…」生成 zip（版本/平台/路径信息 + 脱敏设置 + 轮转日志），自定义提示音只保留文件名、镜像地址去除凭据、不包含提醒历史
+- **日志轮转**：诊断日志超过 1 MiB 自动轮转为 `.1`，避免无限增长
 - **系统托盘**：显示/隐藏宠物、检查更新、退出；悬停提示会显示当前状态（免打扰 / 提醒暂停 / 点击穿透 / 已隐藏）；**快捷键设置窗口**可按新组合键修改；**外观 → 重置窗口位置**回到右下角
 - 待机动画自然化：每个待机动作展示 2.5~4.5 秒，经收尾帧优雅切换
+- **台词包**：程序目录或用户数据目录放 `phrases_zh.json` / `phrases_en.json` 覆盖打招呼、喝水、锻炼、护眼文案；右键「重载台词包」即时生效，详见 [docs/phrases.md](docs/phrases.md)
 
 ## 🚀 运行
 
-### 方式一：直接运行 exe（推荐）
-打包产物为 `dist/ClippyPet-v0.2.18.exe`（onefile 单文件），双击即可，**无需安装 Python**；单文件可直接运行。
+### 方式一：安装程序（推荐）
+运行 `ClippyPet-v0.2.19-setup.exe`（Inno Setup，每用户安装到
+`%LOCALAPPDATA%\Programs\ClippyPet`，无需管理员权限）：自动创建开始菜单快捷方式，
+可选桌面快捷方式和开机自启；卸载可在「设置 → 应用」或开始菜单中完成。
+安装版使用 onedir 目录结构，启动快且支持 OTA 自动更新。
+winget 清单已生成并校验，见 [packaging/winget/README.md](packaging/winget/README.md)；
+提交到 winget 社区仓库后即可 `winget install likanchen.ClippyPet`。
 
-### 方式二：源码运行
+### 方式二：免安装包
+- `ClippyPet-v0.2.19.exe`（onefile 单文件）：双击即用，**无需安装 Python**；适合便携
+- `ClippyPet-v0.2.19-windows-dir.zip`（onedir 目录包）：解压即用，启动更快，支持 OTA 就地更新
+
+### 方式三：源码运行
 ```bash
 pip install pillow pyinstaller
 python clippy_pet.py
@@ -82,39 +111,62 @@ python clippy_pet.py
 
 ![右键菜单](docs/images/context_menu.png)
 
-喝水/锻炼提醒（开关 + 设置）、番茄钟（开始/停止/设置）、表演动作（按皮肤过滤）、换肤、打招呼、关于、显示在最前、全屏免打扰、开机自启、全局快捷键动画、语言切换、退出。
+喝水/锻炼提醒与间隔、健康模式（喝水+锻炼+护眼）、定时日程、待办清单、番茄钟（开始/停止/设置）、表演动作（按皮肤过滤）、换肤、打招呼、外观（置顶/穿透/气泡主题/动作热键/重置位置）、提醒历史、导出诊断信息、重载台词包、关于、全屏免打扰、开机自启、全局快捷键动画、语言切换、退出。
 
 ## 🛠 打包成 exe
 
 ```bash
-python -m PyInstaller --noconfirm --clean ClippyPet-v0.2.18.spec
+python -m PyInstaller --noconfirm --clean ClippyPet-v0.2.19.spec
+python -m PyInstaller --noconfirm --clean --distpath dist-dir ClippyPet-v0.2.19-dir.spec
+python make_installer.py --require      # 需要 Inno Setup 6（ISCC.exe）
+python make_winget_manifest.py          # 生成并本地校验 winget 清单
 ```
-- 产物：`dist/ClippyPet-v0.2.18.exe`（onefile，内嵌全部皮肤素材）
+- 产物：`dist/ClippyPet-v0.2.19.exe`（onefile）、`dist-dir/ClippyPet-v0.2.19/`（onedir）、
+  `dist/ClippyPet-v0.2.19-setup.exe`（安装程序，47 MB 左右）
 - 生成图标：`python make_icon.py`（从 Clippy 第一帧生成 `clippy.ico`）
-- 配置和轮转错误日志保存到 `%LOCALAPPDATA%\ClippyPet\`；首次启动会读取并迁移 exe / 源码目录中的旧 `settings.json`，旧文件保留。
+- 配置与轮转错误日志保存到 `%LOCALAPPDATA%\ClippyPet\`；首次启动会读取并迁移 exe / 源码目录中的旧 `settings.json`，旧文件保留。
+- 质量门禁：`ruff`（E9/F/B）覆盖全部运行与构建脚本、`mypy` 校验 5 个纯逻辑模块（`clippy_settings`、`clippy_ota`、`clippy_sound`、`clippy_update_helper`、`clippy_session`）、Dependabot 每周检查 pip 依赖与 Actions。
 
 ## 📁 项目结构
 
 ```
 clippy-pet/
-├── clippy_pet.py            # 主程序（动画引擎 + 提醒 + 番茄钟 + 快捷键 + 菜单）
+├── clippy_pet.py            # 主程序（窗口/动画引擎 + 托盘/快捷键/OTA/外观）
+├── clippy_reminders.py      # 提醒/番茄钟/健康模式/护眼/日程/待办（Mixin）
+├── clippy_actions.py        # 自定义动作热键（目标校验/配置/执行）
+├── clippy_menu.py           # 右键菜单构建
+├── clippy_session.py        # 锁屏/睡眠/唤醒监听（独立线程）
+├── clippy_settings.py       # 设置校验、迁移、原子写与备份
+├── clippy_ota.py            # 更新检查（ETag/镜像/版本比较/摘要解析）
+├── clippy_update_helper.py  # onefile/onedir OTA 辅助脚本生成
+├── clippy_sound.py          # 提示音合成
+├── clippy_bubble.py         # 气泡/菜单/输入/快捷键/设置 UI 与主题渲染
+├── packaging/clippy_pet.iss # Inno Setup 安装脚本
+├── make_installer.py        # 安装程序构建
+├── make_winget_manifest.py  # winget 清单生成/校验
 ├── assets/
 │   ├── <皮肤>/        # 10 款皮肤：frames/*.png 精灵帧 + animations.json
 │   └── dl/skins/<皮肤>/     # 原始官方素材（agent.js + map.png）
 ├── extract_skins.py         # 皮肤素材提取脚本（从原始素材重建 assets/<皮肤>/）
-├── ClippyPet-v0.2.18.spec   # PyInstaller 打包配置
+├── ClippyPet-v0.2.19.spec   # PyInstaller 打包配置
+├── ClippyPet-v0.2.19-dir.spec  # onedir 打包配置
 ├── make_icon.py             # exe 图标生成脚本
 ├── launch.py                # 后台启动器（计划任务方式，避免被终端清理）
 ├── run_clippy-pet.bat        # 无控制台启动脚本（经计划任务）
+├── docs/                    # 截图、动作热键/台词包文档与台词包示例
+├── packaging/winget/        # winget 清单与上架说明
 └── tests/
-    ├── test_optimizations.py  # 无桌面回归测试（unittest，23 项）
+    ├── test_*.py              # 无桌面回归测试（unittest，204 项）
     ├── smoke_test.py          # 桌面冒烟测试（素材/动画状态机/提醒/番茄钟）
+    ├── visual_regression.py   # 1x–2x + 三主题视觉回归（22 张基线）
+    ├── ota_e2e.py             # 真实 exe 的 OTA 端到端（onefile 成功/回滚 + onedir）
+    ├── new_features_ui.py     # 新功能真实 Tk 回归（会话/日程/健康/待办/动作热键/主题/台词/诊断）
     └── *_test.py              # 其余 Windows/Tk 桌面测试（hotkey、dnd、换肤、frozen 等）
 ```
 
 ## ⚙️ 配置
 
-所有设置通过菜单或提醒气泡修改后自动保存到**程序所在目录的 `settings.json`**（打包版为 exe 旁，源码运行为脚本旁；含语言、皮肤、缩放、置顶、免打扰、快捷键开关、提示声音、提醒间隔、番茄钟时长等）。也可直接编辑该文件（需先退出程序）。旧版本存放在 `%LOCALAPPDATA%\ClippyPet\settings.json` 的设置会在首次启动时自动迁移；日志仍写入该目录的 `clippy.log`。
+所有设置通过菜单或提醒气泡修改后自动保存到**程序所在目录的 `settings.json`**（打包版为 exe 旁，源码运行为脚本旁；安装版在 `%LOCALAPPDATA%\Programs\ClippyPet`）。包含语言、皮肤、缩放、置顶、免打扰、快捷键与动作热键、提示声音、提醒间隔、护眼间隔、番茄钟时长、气泡主题、定时日程、待办清单等，按类型/范围校验后落盘。也可直接编辑该文件（需先退出程序）。旧版本存放在 `%LOCALAPPDATA%\ClippyPet\settings.json` 的设置会在首次启动时自动迁移；日志仍写入该目录的 `clippy.log` 与 `pet_diag.log`（>1 MiB 轮转）。
 
 ## 📦 素材来源
 
@@ -127,6 +179,10 @@ clippy-pet/
 - 快捷键在启用时由 Tk 主线程每 15 ms 轮询，关闭后取消轮询。极短按键或 UI 繁忙时仍可能漏采样。
 - 帧缓存同时限制为最多 200 帧和 64 MiB RGBA 像素预算，缩放越大，缓存帧数越少；这不是整个进程的内存上限。
 - 全屏免打扰时暂停动画加载和绘制、关闭已有气泡，提醒和番茄钟继续计时；恢复后继续动画。
+- 托盘隐藏时 `_step` 直接返回，不产生逐帧解码/绘制；取消隐藏、唤醒或锁屏恢复时自动续播。
+- 锁屏/睡眠计时不计入番茄钟工作时长：恢复时按实际挂起时长顺延 `pomo_end_ts`，并重排提醒与刷新 DPI/位置。
+- 更新检查使用 ETag 缓存并支持 API 镜像；下载失败不会回退到旧缓存；皮肤包强制校验 SHA256（缺失即失败关闭）。
+- 定时日程与待办上限分别为 20 / 50 条；设置校验会过滤非法时间、重复/越界星期与损坏条目。
 - 素材生成和运行统一使用 `assets/<皮肤>/`。发布仅包含十款皮肤的 `frames/` 和 `animations.json`，不打包 `assets/dl/`、旧 `assets/skins/` 或 HD 中间产物。
 - 配置按类型和范围校验，无效字段使用默认值；保存使用独立临时文件与原子替换，错误写入用户目录的 `clippy.log`。
 
@@ -134,13 +190,27 @@ clippy-pet/
 
 ```bash
 python -m unittest discover -s tests -v
+python -m ruff check clippy_pet.py clippy_bubble.py clippy_ota.py clippy_win.py clippy_settings.py clippy_update_helper.py clippy_sound.py clippy_session.py clippy_reminders.py clippy_actions.py clippy_menu.py make_artifacts.py make_installer.py make_winget_manifest.py make_release.py
+python -m mypy
+```
+
+真实窗口/打包回归（需桌面会话，按顺序独立运行）：
+
+```bash
+python -X utf8 tests\smoke_test.py
+python -X utf8 tests\run_legacy_ui.py       # 13 个 Tk 回归脚本（含新功能探针）
+python -X utf8 tests\visual_regression.py   # 22 张 1x/1.25x/1.5x/2x + 主题基线
+python -X utf8 tests\ota_e2e.py             # 需先构建 dist/ClippyPet-vX.exe（及 onedir）
 ```
 
 `tests/` 下的 `*_test.py` 是 Windows/Tk 桌面测试，需逐个作为独立进程运行（如 `python tests\smoke_test.py`）。
 
 ## 双包与更新说明
 
-- **双包**：`ClippyPet-v0.2.18-windows.zip` 为单文件 onefile 包（双击即用、OTA 升级目标）；`ClippyPet-v0.2.18-windows-dir.zip` 为目录包（onedir，启动免解包、更快）。**长期使用推荐目录包**：onefile 每次启动都要解压约 24 MB 到临时目录，机械硬盘或低配机上首屏可能慢 2–4 秒；目录包解压一次即可，后续启动明显更快，皮肤下载也直接落在 exe 同目录。仅在你确实需要"单文件便携"时选 onefile。
-- **更新镜像**：GitHub 不通时，在 `settings.json` 写镜像前缀，如 `"update_mirror": "https://ghproxy.net"`，下载自动切镜像重试。
-- **社区翻译**：exe 同目录（或用户数据目录）放 `tr_zh.json` / `tr_en.json` 可覆盖内置字符串。
+- **双包**：`ClippyPet-v0.2.19-windows.zip` 为单文件 onefile 包（双击即用，支持版本化 exe OTA）；`ClippyPet-v0.2.19-windows-dir.zip` 为目录包（onedir，启动免解包、更快，支持就地 OTA）。**长期使用推荐目录包或安装程序**：onefile 每次启动都要解压约 24 MB 到临时目录，机械硬盘或低配机上首屏可能慢 2–4 秒；目录包解压一次即可，后续启动明显更快，皮肤下载也直接落在 exe 同目录。仅在你确实需要"单文件便携"时选 onefile。
+- **安装程序**：`ClippyPet-v0.2.19-setup.exe`（Inno Setup）安装同样内容到 `%LOCALAPPDATA%\Programs\ClippyPet`，每用户安装、可选开机自启；卸载时清理开始菜单/桌面快捷方式与自启项。本地静默安装/卸载、静默安装下的自启注册与清理均已实测。
+- **双包均可自动更新**：onefile 下载并替换版本化 exe；onedir 下载 `-windows-dir.zip`、校验并就地替换 `_internal`，失败回滚旧版并写 `update_failed.txt`。升级成功后自动清理旧版本 exe / 暂存目录。
+- **更新镜像**：GitHub 不通时，在 `settings.json` 写镜像前缀，如 `"update_mirror": "https://ghproxy.net"`；更新检查在直连失败时回退到 `<mirror>/<api-url>`，下载与 `SHA256SUMS` 自动切镜像重试。
+- **社区翻译**：exe 同目录（或用户数据目录）放 `tr_zh.json` / `tr_en.json` 可覆盖内置字符串；放 `phrases_zh.json` / `phrases_en.json` 可覆盖台词列表（见 [docs/phrases.md](docs/phrases.md)）。
+- **winget**：清单见 `packaging/winget/`，本地已通过 `winget validate`；提交 upstream 需按 [packaging/winget/README.md](packaging/winget/README.md) 从个人 fork 发起 PR（未自动提交）。
 - **签名提示**：包默认未签名；首次运行 SmartScreen/Defender 可能提示，选"仍要运行"或加白即可，与程序完整性无关。若仓库配置了 `WINDOWS_CERT_PFX`（base64 的 .pfx）与 `WINDOWS_CERT_PASSWORD` 两个 Secrets，release workflow 会在打包前自动做 Authenticode 签名。

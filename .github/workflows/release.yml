@@ -39,7 +39,9 @@ jobs:
             echo "VERSION=${GITHUB_REF_NAME#v}" >> "$GITHUB_ENV"
           fi
       - name: Static checks
-        run: python -m ruff check clippy_pet.py clippy_bubble.py clippy_ota.py clippy_win.py clippy_settings.py clippy_update_helper.py clippy_sound.py make_artifacts.py make_release.py
+        run: python -m ruff check clippy_pet.py clippy_bubble.py clippy_ota.py clippy_win.py clippy_settings.py clippy_update_helper.py clippy_sound.py clippy_session.py clippy_reminders.py clippy_actions.py clippy_menu.py make_artifacts.py make_installer.py make_winget_manifest.py make_release.py
+      - name: Type checks (mypy pure modules)
+        run: python -m mypy
       - name: Run tests
         run: >-
           python -X faulthandler -c "import faulthandler,unittest,sys;
@@ -51,12 +53,31 @@ jobs:
         run: python -X utf8 tests/smoke_test.py
       - name: Legacy UI regression scripts (Tk)
         run: python -X utf8 tests/run_legacy_ui.py
+      - name: Visual regression baselines (1x–2x + themes)
+        run: python -X utf8 tests/visual_regression.py
       - name: Build onefile
         shell: pwsh
         run: python -m PyInstaller --noconfirm --clean "ClippyPet-v$env:VERSION.spec"
       - name: Build onedir
         shell: pwsh
         run: python -m PyInstaller --noconfirm --clean --distpath dist-dir "ClippyPet-v$env:VERSION-dir.spec"
+      - name: Install Inno Setup (installer build; optional)
+        shell: pwsh
+        run: |
+          $cands = @("$env:LOCALAPPDATA\Programs\Inno Setup 6\ISCC.exe",
+                     "C:\Program Files (x86)\Inno Setup 6\ISCC.exe",
+                     "C:\Program Files\Inno Setup 6\ISCC.exe")
+          $iscc = $cands | Where-Object { Test-Path $_ } | Select-Object -First 1
+          if (-not $iscc) {
+            try {
+              winget install --id JRSoftware.InnoSetup -e --silent --accept-package-agreements --accept-source-agreements --disable-interactivity
+            } catch { Write-Warning "winget install Inno Setup failed: $_" }
+            $iscc = $cands | Where-Object { Test-Path $_ } | Select-Object -First 1
+          }
+          if ($iscc) { "ISCC=$iscc" | Out-File -FilePath $env:GITHUB_ENV -Append -Encoding utf8 } else { Write-Warning "ISCC unavailable; installer build will be skipped" }
+      - name: Build installer (Inno Setup)
+        if: env.ISCC != ''
+        run: python make_installer.py --require
       - name: Optional Authenticode signing
         if: env.WIN_CERT_PFX != ''
         shell: pwsh
@@ -67,7 +88,8 @@ jobs:
             Where-Object { $_.FullName -match 'x64' } | Select-Object -First 1 -ExpandProperty FullName
           if (-not $signtool) { throw "signtool.exe not found" }
           $targets = @("dist\ClippyPet-v$env:VERSION.exe",
-                       "dist-dir\ClippyPet-v$env:VERSION\ClippyPet-v$env:VERSION.exe")
+                       "dist-dir\ClippyPet-v$env:VERSION\ClippyPet-v$env:VERSION.exe",
+                       "dist\ClippyPet-v$env:VERSION-setup.exe")
           foreach ($t in $targets) {
             if (Test-Path $t) {
               & $signtool sign /f $pfx /p $env:WIN_CERT_PASSWORD /fd sha256 /tr http://timestamp.digicert.com /td sha256 $t
@@ -88,6 +110,11 @@ jobs:
           }
           Get-Process | Where-Object { $_.ProcessName -like "ClippyPet-v*" } | Stop-Process -Force -ErrorAction SilentlyContinue
           if (-not $ok) { throw "packaged exe did not start (pet_diag.log missing MAINLOOP-START)" }
+      - name: OTA end-to-end self-test (onefile + onedir)
+        run: python -X utf8 tests/ota_e2e.py
+      - name: Generate winget manifests (after signing)
+        if: env.ISCC != ''
+        run: python make_winget_manifest.py --no-validate
       - name: Package artifacts (zip + SHA256SUMS)
         shell: pwsh
         run: python make_artifacts.py $env:VERSION
@@ -104,6 +131,8 @@ jobs:
             "dist/ClippyPet-v$env:VERSION-windows-dir.zip",
             "dist/SHA256SUMS.txt"
           ) + @(Get-ChildItem dist -Filter "ClippyPet-skin-*.zip" | ForEach-Object FullName)
+          $setup = "dist/ClippyPet-v$env:VERSION-setup.exe"
+          if (Test-Path $setup) { $files += $setup }
           $exists = $false
           gh release view $tag *> $null
           if ($LASTEXITCODE -eq 0) { $exists = $true }
