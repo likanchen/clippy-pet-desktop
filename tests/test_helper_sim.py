@@ -40,14 +40,14 @@ class HelperSimTests(unittest.TestCase):
     def test_waits_for_old_pid_then_copies(self):
         if not os.path.exists(WHOAMI):
             self.skipTest("whoami.exe unavailable")
-        with tempfile.TemporaryDirectory() as td:
+        with tempfile.TemporaryDirectory(ignore_cleanup_errors=True) as td:
             # 同名进程：IMAGENAME 过滤器只看 basename 不看路径，
             # 所以 sleeper 放另一个目录的同名文件（否则 target 天然存在）
             import shutil
             cmd_src = os.path.join(os.environ.get("SystemRoot",
                                                   r"C:\Windows"),
                                    "System32", "cmd.exe")
-            with tempfile.TemporaryDirectory() as td2:
+            with tempfile.TemporaryDirectory(ignore_cleanup_errors=True) as td2:
                 sleeper_exe = os.path.join(td2, "t.exe")
                 shutil.copy(cmd_src, sleeper_exe)
                 sleeper = subprocess.Popen([sleeper_exe, "/k"])
@@ -71,7 +71,7 @@ class HelperSimTests(unittest.TestCase):
     def test_install_lock_blocks_second_helper(self):
         if not os.path.exists(WHOAMI):
             self.skipTest("whoami.exe unavailable")
-        with tempfile.TemporaryDirectory() as td:
+        with tempfile.TemporaryDirectory(ignore_cleanup_errors=True) as td:
             sleeper = subprocess.Popen(
                 ["cmd", "/c", "ping -n 9 127.0.0.1 >nul"])
             try:
@@ -101,7 +101,7 @@ class HelperSimTests(unittest.TestCase):
     def test_marker_and_lock_cleanup_when_launch_fails(self):
         if not os.path.exists(WHOAMI):
             self.skipTest("whoami.exe unavailable")
-        with tempfile.TemporaryDirectory() as td:
+        with tempfile.TemporaryDirectory(ignore_cleanup_errors=True) as td:
             staged = self._whoami_copy(td, "s.exe")
             target = os.path.join(td, "t.exe")
             h = self._helper(td, staged, target,
@@ -130,7 +130,7 @@ class HelperSimTests(unittest.TestCase):
             self.skipTest("cmd.exe unavailable")
         import shutil
         import winreg
-        with tempfile.TemporaryDirectory() as td:
+        with tempfile.TemporaryDirectory(ignore_cleanup_errors=True) as td:
             old = os.path.join(td, "ClippyPet-v0.3.2.exe")
             older = os.path.join(td, "ClippyPet-v0.2.10.exe")
             new = os.path.join(td, "SimNew.exe")

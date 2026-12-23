@@ -75,7 +75,7 @@ def _run_helper(helper, timeout=90):
 
 
 def test_onefile_success(src_exe):
-    with tempfile.TemporaryDirectory(prefix="clippy-e2e-ok-") as td:
+    with tempfile.TemporaryDirectory(prefix="clippy-e2e-ok-", ignore_cleanup_errors=True) as td:
         target = os.path.join(td, OLD_NAME)
         dl = os.path.join(td, "download")
         os.makedirs(dl)
@@ -113,7 +113,7 @@ def test_onefile_rollback(src_exe):
     if not os.path.exists(WHOAMI):
         print("skip rollback: whoami missing")
         return
-    with tempfile.TemporaryDirectory(prefix="clippy-e2e-rb-") as td:
+    with tempfile.TemporaryDirectory(prefix="clippy-e2e-rb-", ignore_cleanup_errors=True) as td:
         target = os.path.join(td, OLD_NAME)
         staged = os.path.join(td, NEW_NAME)
         shutil.copy2(src_exe, target)
@@ -143,7 +143,7 @@ def test_onefile_rollback(src_exe):
 
 
 def test_onedir_success(src_dir_exe):
-    with tempfile.TemporaryDirectory(prefix="clippy-e2e-dir-") as td:
+    with tempfile.TemporaryDirectory(prefix="clippy-e2e-dir-", ignore_cleanup_errors=True) as td:
         src_dir = os.path.dirname(src_dir_exe)
         src_base = os.path.basename(src_dir_exe)
         app = os.path.join(td, "app")

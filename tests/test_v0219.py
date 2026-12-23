@@ -851,7 +851,7 @@ class DirUpdateHelperTests(unittest.TestCase):
         return staged
 
     def test_helper_contains_rollback_and_cleanup(self):
-        with tempfile.TemporaryDirectory() as td:
+        with tempfile.TemporaryDirectory(ignore_cleanup_errors=True) as td:
             app_dir, old_exe = self._make_app(td)
             new_exe = os.path.join(app_dir, "ClippyPet-v2.0.0.exe")
             staged = self._make_stage(td, "ClippyPet-v2.0.0.exe", b"x")
@@ -874,7 +874,7 @@ class DirUpdateHelperTests(unittest.TestCase):
                               "System32", "whoami.exe")
         if not os.path.exists(whoami):
             self.skipTest("whoami unavailable")
-        with tempfile.TemporaryDirectory() as td:
+        with tempfile.TemporaryDirectory(ignore_cleanup_errors=True) as td:
             app_dir, old_exe = self._make_app(td)
             with open(whoami, "rb") as f:
                 with open(old_exe, "wb") as g:
@@ -911,7 +911,7 @@ class DirUpdateHelperTests(unittest.TestCase):
         if not os.path.exists(cmd_src):
             self.skipTest("cmd.exe unavailable")
         import shutil
-        with tempfile.TemporaryDirectory() as td:
+        with tempfile.TemporaryDirectory(ignore_cleanup_errors=True) as td:
             app_dir, old_exe = self._make_app(td)
             new_exe = os.path.join(app_dir, "ClippyPet-v2.0.0.exe")
             staged = os.path.join(td, "staged", "ClippyPet-v2.0.0")
