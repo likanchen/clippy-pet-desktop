@@ -42,26 +42,37 @@ class HelperSimTests(unittest.TestCase):
             self.skipTest("whoami.exe unavailable")
         with tempfile.TemporaryDirectory(ignore_cleanup_errors=True) as td:
             # 同名进程：IMAGENAME 过滤器只看 basename 不看路径，
-            # 所以 sleeper 放另一个目录的同名文件（否则 target 天然存在）
+            # 所以 sleeper 放另一个目录的同名文件（否则 target 天然存在）。
+            # 用 ping.exe 拷贝并直接 ping：长活且不依赖交互 stdin / cmd 参数解析。
             import shutil
-            cmd_src = os.path.join(os.environ.get("SystemRoot",
-                                                  r"C:\Windows"),
-                                   "System32", "cmd.exe")
+            ping_src = os.path.join(os.environ.get("SystemRoot",
+                                                   r"C:\Windows"),
+                                    "System32", "ping.exe")
             with tempfile.TemporaryDirectory(ignore_cleanup_errors=True) as td2:
                 sleeper_exe = os.path.join(td2, "t.exe")
-                shutil.copy(cmd_src, sleeper_exe)
-                # 用 cmd /c ping 保持存活：不依赖交互式 stdin（CI 中 stdin 为 NUL，
-                # cmd /k 可能因 EOF 立即退出，导致 helper 合法地立即复制而误报）
+                shutil.copy(ping_src, sleeper_exe)
                 sleeper = subprocess.Popen(
-                    [sleeper_exe, "/c", "ping -n 30 127.0.0.1 >nul"])
+                    [sleeper_exe, "-n", "30", "127.0.0.1"],
+                    stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
+                    stderr=subprocess.DEVNULL)
                 try:
+                    time.sleep(0.3)
+                    self.assertIsNone(
+                        sleeper.poll(),
+                        "sleeper t.exe exited before helper test")
                     staged = self._whoami_copy(td, "s.exe")
                     target = os.path.join(td, "t.exe")
                     h = self._helper(td, staged, target, pid=sleeper.pid)
                     proc = subprocess.Popen(["cmd", "/c", h])
                     time.sleep(2.5)
-                    self.assertFalse(os.path.exists(target),
-                                     "copied while same-name pid alive")
+                    if os.path.exists(target):
+                        tl = subprocess.run(
+                            ["tasklist", "/NH", "/FI", "IMAGENAME eq t.exe"],
+                            capture_output=True, text=True,
+                            errors="replace").stdout
+                        self.fail("copied while same-name pid alive; "
+                                  "sleeper_poll=%r tasklist=%r"
+                                  % (sleeper.poll(), tl))
                     sleeper.kill()
                     proc.wait(45)
                     time.sleep(1.0)
