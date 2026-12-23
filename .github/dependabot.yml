@@ -9,6 +9,11 @@ updates:
     groups:
       python-deps:
         patterns: ["*"]
+    ignore:
+      # Pillow 13+ 要求 Python >= 3.11，而 CI 仍固定 Python 3.10；
+      # 待项目升级 Python 版本后再放开 Pillow major 更新。
+      - dependency-name: "Pillow"
+        update-types: ["version-update:semver-major"]
 
   - package-ecosystem: "github-actions"
     directory: "/"
