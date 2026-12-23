@@ -793,10 +793,14 @@ class BubbleMenuTests(unittest.TestCase):
         self.assertIn("water", keys)
         self.assertIn("hotkeys", keys)
         self.assertIn("mirror", keys)
+        self.assertIn("diag", keys)      # 导出诊断包收进设置菜单
         self.assertEqual(x._bubble_prio, 30)
         x._water_settings = Mock()
         cp.ClippyPet._on_settings_menu(x, "water")
         x._water_settings.assert_called_once()
+        x._export_diagnostics = Mock()
+        cp.ClippyPet._on_settings_menu(x, "diag")
+        x._export_diagnostics.assert_called_once()
 
     def test_entry_dialog_uses_bubble_input(self):
         x = pet()

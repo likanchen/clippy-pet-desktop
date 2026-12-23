@@ -1,5 +1,5 @@
 # -*- coding: utf-8 -*-
-"""v0.2.19 新功能真实 Tk 回归（隔离 LOCALAPPDATA）：
+"""v0.2.20 新功能真实 Tk 回归（隔离 LOCALAPPDATA）：
 会话锁屏监听、健康模式/护眼、日程、待办、主题、台词包、动作热键、诊断导出。
 由 tests/run_legacy_ui.py 以独立进程运行。"""
 import ctypes
@@ -29,6 +29,36 @@ def pump(sec=0.05):
     while time.time() < end:
         pet.root.update()
         time.sleep(0.01)
+
+
+# 0) 菜单层级：暂停提醒/定时日程/健康模式/待办清单在根菜单；导出诊断包不在根菜单
+def _menu_labels(menu):
+    out = []
+    end = menu.index("end")
+    if end is None:
+        return out
+    for i in range(end + 1):
+        if menu.type(i) in ("separator", "tearoff"):
+            continue
+        out.append(menu.entrycget(i, "label"))
+    return out
+
+
+pet._build_menu()
+root_menu = pet.menu
+root_labels = _menu_labels(root_menu)
+top_keys = ("menu_reminders", "menu_pause", "menu_schedules",
+            "menu_health", "menu_todos")
+assert root_labels[:5] == [pet.tr(k) for k in top_keys], root_labels[:8]
+assert pet.tr("menu_export_diag") not in root_labels, root_labels
+ridx = root_labels.index(pet.tr("menu_reminders"))
+reminders_menu = pet.root.nametowidget(root_menu.entrycget(ridx, "menu"))
+reminder_labels = _menu_labels(reminders_menu)
+for k in ("menu_water", "menu_ex", "menu_snooze", "menu_quiet", "menu_quiet2"):
+    assert pet.tr(k) in reminder_labels, (k, reminder_labels)
+for k in top_keys[1:]:
+    assert pet.tr(k) not in reminder_labels, (k, reminder_labels)
+print("MENU LAYOUT OK")
 
 
 # 1) 会话监听线程 + message-only 窗口

@@ -78,7 +78,7 @@
 - **更新检查**：GitHub API 支持 ETag / `If-None-Match`（304 复用缓存）；直连失败时自动回退 API 镜像；全程不回退到过期缓存
 - **皮肤下载校验**：优先使用 Release asset 的 SHA256 digest（缺失时取 `SHA256SUMS.txt`）；两者都拿不到则失败关闭；哈希不符自动清除并重下一次
 - **onedir 版也支持自动更新**：下载 `-windows-dir.zip` → 校验 → 解压 → 辅助脚本等待旧进程退出 → 备份并就地替换 `_internal`/exe → 启动新版本校验；失败自动回滚旧版并写入失败标记，成功后清理旧版
-- **诊断导出**：右键「导出诊断信息…」生成 zip（版本/平台/路径信息 + 脱敏设置 + 轮转日志），自定义提示音只保留文件名、镜像地址去除凭据、不包含提醒历史
+- **诊断导出**：设置 →「导出诊断包…」生成 zip（版本/平台/路径信息 + 脱敏设置 + 轮转日志），自定义提示音只保留文件名、镜像地址去除凭据、不包含提醒历史
 - **日志轮转**：诊断日志超过 1 MiB 自动轮转为 `.1`，避免无限增长
 - **系统托盘**：显示/隐藏宠物、检查更新、退出；悬停提示会显示当前状态（免打扰 / 提醒暂停 / 点击穿透 / 已隐藏）；**快捷键设置窗口**可按新组合键修改；**外观 → 重置窗口位置**回到右下角
 - 待机动画自然化：每个待机动作展示 2.5~4.5 秒，经收尾帧优雅切换
@@ -87,7 +87,7 @@
 ## 🚀 运行
 
 ### 方式一：安装程序（推荐）
-运行 `ClippyPet-v0.2.19-setup.exe`（Inno Setup，每用户安装到
+运行 `ClippyPet-v0.2.20-setup.exe`（Inno Setup，每用户安装到
 `%LOCALAPPDATA%\Programs\ClippyPet`，无需管理员权限）：自动创建开始菜单快捷方式，
 可选桌面快捷方式和开机自启；卸载可在「设置 → 应用」或开始菜单中完成。
 安装版使用 onedir 目录结构，启动快且支持 OTA 自动更新。
@@ -95,8 +95,8 @@ winget 清单已生成并校验，见 [packaging/winget/README.md](packaging/win
 提交到 winget 社区仓库后即可 `winget install likanchen.ClippyPet`。
 
 ### 方式二：免安装包
-- `ClippyPet-v0.2.19.exe`（onefile 单文件）：双击即用，**无需安装 Python**；适合便携
-- `ClippyPet-v0.2.19-windows-dir.zip`（onedir 目录包）：解压即用，启动更快，支持 OTA 就地更新
+- `ClippyPet-v0.2.20.exe`（onefile 单文件）：双击即用，**无需安装 Python**；适合便携
+- `ClippyPet-v0.2.20-windows-dir.zip`（onedir 目录包）：解压即用，启动更快，支持 OTA 就地更新
 
 ### 方式三：源码运行
 ```bash
@@ -111,18 +111,26 @@ python clippy_pet.py
 
 ![右键菜单](docs/images/context_menu.png)
 
-喝水/锻炼提醒与间隔、健康模式（喝水+锻炼+护眼）、定时日程、待办清单、番茄钟（开始/停止/设置）、表演动作（按皮肤过滤）、换肤、打招呼、外观（置顶/穿透/气泡主题/动作热键/重置位置）、提醒历史、导出诊断信息、重载台词包、关于、全屏免打扰、开机自启、全局快捷键动画、语言切换、退出。
+一级菜单依次为：提醒、暂停提醒、定时日程、健康模式、待办清单、番茄钟、外观、窗口，以及设置、打招呼、提醒历史、重载台词包、关于、语言、退出。
+- **提醒**：喝水提醒/间隔、锻炼提醒/间隔、稍后提醒、安静时段、第二安静时段
+- **暂停提醒**：暂停 30 分钟 / 1 小时 / 2 小时、恢复提醒
+- **定时日程 / 健康模式 / 待办清单**：各自的操作子菜单（添加、开关、删除、护眼间隔、完成/查看等）
+- **番茄钟**：开始 / 停止 / 设置
+- **外观**：表演动作（按皮肤过滤）、大小、换肤、气泡主题、重置窗口位置
+- **窗口**：置顶、点击穿透、全屏免打扰、开机自启、全局快捷键动画与设置、动作热键、提示音与音量、自动检查更新/立即检查/镜像/更新间隔
+- **设置**：提醒与番茄钟设置、快捷键、镜像、检查更新、重置位置、**导出诊断包…**
+- 其他：打招呼、提醒历史、重载台词包、关于、语言切换、退出
 
 ## 🛠 打包成 exe
 
 ```bash
-python -m PyInstaller --noconfirm --clean ClippyPet-v0.2.19.spec
-python -m PyInstaller --noconfirm --clean --distpath dist-dir ClippyPet-v0.2.19-dir.spec
+python -m PyInstaller --noconfirm --clean ClippyPet-v0.2.20.spec
+python -m PyInstaller --noconfirm --clean --distpath dist-dir ClippyPet-v0.2.20-dir.spec
 python make_installer.py --require      # 需要 Inno Setup 6（ISCC.exe）
 python make_winget_manifest.py          # 生成并本地校验 winget 清单
 ```
-- 产物：`dist/ClippyPet-v0.2.19.exe`（onefile）、`dist-dir/ClippyPet-v0.2.19/`（onedir）、
-  `dist/ClippyPet-v0.2.19-setup.exe`（安装程序，47 MB 左右）
+- 产物：`dist/ClippyPet-v0.2.20.exe`（onefile）、`dist-dir/ClippyPet-v0.2.20/`（onedir）、
+  `dist/ClippyPet-v0.2.20-setup.exe`（安装程序，47 MB 左右）
 - 生成图标：`python make_icon.py`（从 Clippy 第一帧生成 `clippy.ico`）
 - 配置与轮转错误日志保存到 `%LOCALAPPDATA%\ClippyPet\`；首次启动会读取并迁移 exe / 源码目录中的旧 `settings.json`，旧文件保留。
 - 质量门禁：`ruff`（E9/F/B）覆盖全部运行与构建脚本、`mypy` 校验 5 个纯逻辑模块（`clippy_settings`、`clippy_ota`、`clippy_sound`、`clippy_update_helper`、`clippy_session`）、Dependabot 每周检查 pip 依赖与 Actions。
@@ -148,8 +156,8 @@ clippy-pet/
 │   ├── <皮肤>/        # 10 款皮肤：frames/*.png 精灵帧 + animations.json
 │   └── dl/skins/<皮肤>/     # 原始官方素材（agent.js + map.png）
 ├── extract_skins.py         # 皮肤素材提取脚本（从原始素材重建 assets/<皮肤>/）
-├── ClippyPet-v0.2.19.spec   # PyInstaller 打包配置
-├── ClippyPet-v0.2.19-dir.spec  # onedir 打包配置
+├── ClippyPet-v0.2.20.spec   # PyInstaller 打包配置
+├── ClippyPet-v0.2.20-dir.spec  # onedir 打包配置
 ├── make_icon.py             # exe 图标生成脚本
 ├── launch.py                # 后台启动器（计划任务方式，避免被终端清理）
 ├── run_clippy-pet.bat        # 无控制台启动脚本（经计划任务）
@@ -207,8 +215,8 @@ python -X utf8 tests\ota_e2e.py             # 需先构建 dist/ClippyPet-vX.exe
 
 ## 双包与更新说明
 
-- **双包**：`ClippyPet-v0.2.19-windows.zip` 为单文件 onefile 包（双击即用，支持版本化 exe OTA）；`ClippyPet-v0.2.19-windows-dir.zip` 为目录包（onedir，启动免解包、更快，支持就地 OTA）。**长期使用推荐目录包或安装程序**：onefile 每次启动都要解压约 24 MB 到临时目录，机械硬盘或低配机上首屏可能慢 2–4 秒；目录包解压一次即可，后续启动明显更快，皮肤下载也直接落在 exe 同目录。仅在你确实需要"单文件便携"时选 onefile。
-- **安装程序**：`ClippyPet-v0.2.19-setup.exe`（Inno Setup）安装同样内容到 `%LOCALAPPDATA%\Programs\ClippyPet`，每用户安装、可选开机自启；卸载时清理开始菜单/桌面快捷方式与自启项。本地静默安装/卸载、静默安装下的自启注册与清理均已实测。
+- **双包**：`ClippyPet-v0.2.20-windows.zip` 为单文件 onefile 包（双击即用，支持版本化 exe OTA）；`ClippyPet-v0.2.20-windows-dir.zip` 为目录包（onedir，启动免解包、更快，支持就地 OTA）。**长期使用推荐目录包或安装程序**：onefile 每次启动都要解压约 24 MB 到临时目录，机械硬盘或低配机上首屏可能慢 2–4 秒；目录包解压一次即可，后续启动明显更快，皮肤下载也直接落在 exe 同目录。仅在你确实需要"单文件便携"时选 onefile。
+- **安装程序**：`ClippyPet-v0.2.20-setup.exe`（Inno Setup）安装同样内容到 `%LOCALAPPDATA%\Programs\ClippyPet`，每用户安装、可选开机自启；卸载时清理开始菜单/桌面快捷方式与自启项。本地静默安装/卸载、静默安装下的自启注册与清理均已实测。
 - **双包均可自动更新**：onefile 下载并替换版本化 exe；onedir 下载 `-windows-dir.zip`、校验并就地替换 `_internal`，失败回滚旧版并写 `update_failed.txt`。升级成功后自动清理旧版本 exe / 暂存目录。
 - **更新镜像**：GitHub 不通时，在 `settings.json` 写镜像前缀，如 `"update_mirror": "https://ghproxy.net"`；更新检查在直连失败时回退到 `<mirror>/<api-url>`，下载与 `SHA256SUMS` 自动切镜像重试。
 - **社区翻译**：exe 同目录（或用户数据目录）放 `tr_zh.json` / `tr_en.json` 可覆盖内置字符串；放 `phrases_zh.json` / `phrases_en.json` 可覆盖台词列表（见 [docs/phrases.md](docs/phrases.md)）。

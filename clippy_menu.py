@@ -43,7 +43,10 @@ def build_menu(pet):
                        command=pet._toggle_quiet2)
     rm.add_command(label=pet.tr("menu_quiet2"),
                    command=pet._quiet2_settings)
-    pmenu = tk.Menu(rm, tearoff=0, font=_menu_font(10))
+    m.add_cascade(label=pet.tr("menu_reminders"), menu=rm)
+
+    # 暂停提醒（一级菜单）
+    pmenu = tk.Menu(m, tearoff=0, font=_menu_font(10))
     for mins, key in ((30, "pause_30"), (60, "pause_60"),
                       (120, "pause_120")):
         pmenu.add_command(label=pet.tr(key),
@@ -51,10 +54,10 @@ def build_menu(pet):
     pmenu.add_separator()
     pmenu.add_command(label=pet.tr("pause_resume"),
                       command=lambda: pet._pause_reminders(0))
-    rm.add_cascade(label=pet.tr("menu_pause"), menu=pmenu)
+    m.add_cascade(label=pet.tr("menu_pause"), menu=pmenu)
 
-    # 定时日程 / 健康模式 / 待办清单
-    scm = tk.Menu(rm, tearoff=0, font=_menu_font(10))
+    # 定时日程 / 健康模式 / 待办清单（一级菜单）
+    scm = tk.Menu(m, tearoff=0, font=_menu_font(10))
     scm.add_command(
         label=pet.tr("schedule_add_daily"),
         command=lambda: pet._prompt_schedule_add(list(range(7))))
@@ -83,9 +86,9 @@ def build_menu(pet):
         dm.add_command(label=pet.tr("schedule_clear_all"),
                        command=pet._clear_schedules)
         scm.add_cascade(label=pet.tr("schedule_manage"), menu=dm)
-    rm.add_cascade(label=pet.tr("menu_schedules"), menu=scm)
+    m.add_cascade(label=pet.tr("menu_schedules"), menu=scm)
 
-    hm = tk.Menu(rm, tearoff=0, font=_menu_font(10))
+    hm = tk.Menu(m, tearoff=0, font=_menu_font(10))
     hm.add_command(
         label=pet.tr("health_disable" if pet._health_mode_active()
                       else "health_enable"),
@@ -103,9 +106,9 @@ def build_menu(pet):
                            variable=pet.eye_interval_var,
                            command=lambda m=mm: pet._set_eye_interval(m))
     hm.add_cascade(label=pet.tr("menu_eye_interval"), menu=em)
-    rm.add_cascade(label=pet.tr("menu_health"), menu=hm)
+    m.add_cascade(label=pet.tr("menu_health"), menu=hm)
 
-    tdm = tk.Menu(rm, tearoff=0, font=_menu_font(10))
+    tdm = tk.Menu(m, tearoff=0, font=_menu_font(10))
     tdm.add_command(label=pet.tr("todo_add"),
                     command=pet._prompt_todo_add)
     open_todos = [t for t in getattr(pet, "todos", [])
@@ -140,8 +143,7 @@ def build_menu(pet):
     tdm.add_command(label=pet.tr("todo_view"), command=pet._show_todos)
     tdm.add_command(label=pet.tr("todo_clear_all"),
                     command=pet._clear_todos)
-    rm.add_cascade(label=pet.tr("menu_todos"), menu=tdm)
-    m.add_cascade(label=pet.tr("menu_reminders"), menu=rm)
+    m.add_cascade(label=pet.tr("menu_todos"), menu=tdm)
 
     # ---- 番茄钟 ----
     tom = tk.Menu(m, tearoff=0, font=_menu_font(10))
@@ -285,8 +287,6 @@ def build_menu(pet):
     m.add_command(label=pet.tr("menu_history"), command=pet._show_history)
     m.add_command(label=pet.tr("menu_reload_phrases"),
                   command=pet._reload_phrase_packs)
-    m.add_command(label=pet.tr("menu_export_diag"),
-                  command=pet._export_diagnostics)
     m.add_command(label=pet.tr("menu_about"), command=pet._about)
     m.add_command(label=pet.tr("menu_lang"), command=pet._toggle_lang)
     m.add_separator()
