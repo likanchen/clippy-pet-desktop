@@ -69,6 +69,7 @@ This project uses **DeepSeekV4-Flash-0731** for vibe coding.
 - **Remember window position**: saved after dragging and restored at startup, clamped into the virtual desktop across monitors
 - **High-DPI & multi-monitor**: per-monitor DPI awareness; bubbles always follow the monitor the pet is actually on; moving across monitors with different scaling or changing system scale recomputes sizes, frames and fonts automatically
 - **Bubble themes**: Appearance → Bubble theme: classic cream / dark / light, applied to message, settings, input, hotkey bubbles and the context menu
+- **System tray**: the tray right-click menu starts with "Show/hide Clippy" and a "Click-through mode" switch, then embeds the complete right-click menu (reminders / pause / schedules / health mode / to-dos / Pomodoro / appearance / window / settings, etc.); choosing a full-menu action shows the pet first (Exit excepted); the tooltip reflects DND / paused / click-through / hidden state
 - **Animation pauses while hidden in tray**: no per-frame decoding/rendering while hidden; resumes automatically from tray or after wake
 
 ### 🌐 Misc
@@ -90,7 +91,7 @@ This project uses **DeepSeekV4-Flash-0731** for vibe coding.
 ## 🚀 Run
 
 ### Option 1: Installer (recommended)
-Run `ClippyPet-v0.2.23-setup.exe` (Inno Setup; per-user install into
+Run `ClippyPet-v0.2.24-setup.exe` (Inno Setup; per-user install into
 `%LOCALAPPDATA%\Programs\ClippyPet`, no admin required): creates Start Menu shortcuts and
 optional desktop shortcut / launch-at-startup; uninstall from Settings → Apps or the Start Menu.
 The installed build uses the onedir layout: faster startup and automatic OTA updates.
@@ -99,8 +100,8 @@ Winget manifests are generated and locally validated — see
 community repo, `winget install likanchen.ClippyPet` will work.
 
 ### Option 2: Portable builds
-- `ClippyPet-v0.2.23.exe` (onefile): double-click to run, **no Python needed**
-- `ClippyPet-v0.2.23-windows-dir.zip` (onedir): unzip and run; faster startup, in-place OTA updates
+- `ClippyPet-v0.2.24.exe` (onefile): double-click to run, **no Python needed**
+- `ClippyPet-v0.2.24-windows-dir.zip` (onedir): unzip and run; faster startup, in-place OTA updates
 
 ### Option 3: Run from source
 Requires **Python 3.11+** (the minimum Python version for Pillow 13.0.0):
@@ -124,19 +125,20 @@ Top-level menu order: Reminders, Pause reminders, Schedules, Health mode, To-do 
 - **Pomodoro**: start / stop / settings
 - **Appearance**: perform actions (filtered per skin), size, skin, bubble theme, reset window position
 - **Window**: always on top, click-through, fullscreen DND, launch at startup, global hotkey animation + settings, action hotkeys, sound + volume, auto-check/check now/mirror/update interval
+- **Tray menu**: starts with "Show/hide Clippy" and the checked "Click-through mode" switch, followed by the complete right-click menu above (including "Check for updates" and "Exit"); rebuilt from the live menu so submenus and check/radio states stay in sync
 - **Settings**: reminder and Pomodoro settings, hotkeys, mirror, check updates, reset position, **Export diagnostics…**
 - Others: greet, reminder history, reload phrase packs, about, language toggle, exit
 
 ## 🛠 Build the exe
 
 ```bash
-python -m PyInstaller --noconfirm --clean ClippyPet-v0.2.23.spec
-python -m PyInstaller --noconfirm --clean --distpath dist-dir ClippyPet-v0.2.23-dir.spec
+python -m PyInstaller --noconfirm --clean ClippyPet-v0.2.24.spec
+python -m PyInstaller --noconfirm --clean --distpath dist-dir ClippyPet-v0.2.24-dir.spec
 python make_installer.py --require      # requires Inno Setup 6 (ISCC.exe)
 python make_winget_manifest.py          # generate + locally validate winget manifests
 ```
-- Outputs: `dist/ClippyPet-v0.2.23.exe` (onefile), `dist-dir/ClippyPet-v0.2.23/` (onedir),
-  `dist/ClippyPet-v0.2.23-setup.exe` (~47 MB installer)
+- Outputs: `dist/ClippyPet-v0.2.24.exe` (onefile), `dist-dir/ClippyPet-v0.2.24/` (onedir),
+  `dist/ClippyPet-v0.2.24-setup.exe` (~47 MB installer)
 - Generate icon: `python make_icon.py` (creates `clippy.ico` from Clippy's first frame)
 - Settings and rotating error logs live in `%LOCALAPPDATA%\ClippyPet\`. On first launch, legacy settings beside the exe/source are migrated; the old file is retained.
 - Quality gates: `ruff` (E9/F/B) across all runtime/build scripts, `mypy` on 5 pure modules (`clippy_settings`, `clippy_ota`, `clippy_sound`, `clippy_update_helper`, `clippy_session`), Dependabot weekly for pip and Actions.
@@ -162,8 +164,8 @@ clippy-pet/
 │   ├── <skin>/        # 10 skins: frames/*.png sprite frames + animations.json
 │   └── dl/skins/<skin>/     # Original official assets (agent.js + map.png)
 ├── extract_skins.py         # Skin extraction script (rebuilds assets/<skin>/ from raw assets)
-├── ClippyPet-v0.2.23.spec   # PyInstaller build config
-├── ClippyPet-v0.2.23-dir.spec  # onedir build config
+├── ClippyPet-v0.2.24.spec   # PyInstaller build config
+├── ClippyPet-v0.2.24-dir.spec  # onedir build config
 ├── make_icon.py             # exe icon generator
 ├── launch.py                # Background launcher (Task Scheduler based, survives terminal cleanup)
 ├── run_clippy-pet.bat       # No-console startup script (via Task Scheduler)
@@ -216,8 +218,8 @@ python -X utf8 tests\ota_e2e.py             # needs built dist/ClippyPet-vX.exe 
 
 ## Dual packages & update notes
 
-- **Dual packages**: `ClippyPet-v0.2.23-windows.zip` is the single-file onefile build (double-click to run; supports versioned-exe OTA); `ClippyPet-v0.2.23-windows-dir.zip` is the onedir build (no per-launch extraction, faster startup; supports in-place OTA). **Recommended for daily use: the onedir build or the installer** — onefile extracts ~24 MB to a temp dir on every launch (2–4 s extra on slow disks), while onedir unpacks once and starts noticeably faster; downloaded skins also sit next to the exe. Pick onefile only when you truly need a single portable file.
-- **Installer**: `ClippyPet-v0.2.23-setup.exe` (Inno Setup) installs the same content to `%LOCALAPPDATA%\Programs\ClippyPet`, per-user with optional launch-at-startup; uninstall removes Start Menu/desktop shortcuts and the startup entry. Silent install/uninstall tested locally.
+- **Dual packages**: `ClippyPet-v0.2.24-windows.zip` is the single-file onefile build (double-click to run; supports versioned-exe OTA); `ClippyPet-v0.2.24-windows-dir.zip` is the onedir build (no per-launch extraction, faster startup; supports in-place OTA). **Recommended for daily use: the onedir build or the installer** — onefile extracts ~24 MB to a temp dir on every launch (2–4 s extra on slow disks), while onedir unpacks once and starts noticeably faster; downloaded skins also sit next to the exe. Pick onefile only when you truly need a single portable file.
+- **Installer**: `ClippyPet-v0.2.24-setup.exe` (Inno Setup) installs the same content to `%LOCALAPPDATA%\Programs\ClippyPet`, per-user with optional launch-at-startup; uninstall removes Start Menu/desktop shortcuts and the startup entry. Silent install/uninstall tested locally.
 - **Automatic updates for both packages**: onefile downloads and replaces a versioned exe; onedir downloads `-windows-dir.zip`, verifies it, replaces `_internal` in place, and rolls back on failure with `update_failed.txt`; old exe / staging dirs are cleaned after success.
 - **Update mirror**: If GitHub is unreachable, set a mirror prefix in `settings.json`, e.g. `"update_mirror": "https://ghproxy.net"`; update checks fall back to `<mirror>/<api-url>` and downloads / `SHA256SUMS` retry via the mirror automatically.
 - **Community translation**: Drop `tr_zh.json` / `tr_en.json` next to the exe (or in the user data dir) to override built-in strings; `phrases_zh.json` / `phrases_en.json` override phrase lists (see [docs/phrases.md](docs/phrases.md), Chinese).

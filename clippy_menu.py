@@ -294,3 +294,82 @@ def build_menu(pet):
     m.add_separator()
     m.add_command(label=pet.tr("menu_exit"), command=pet.quit)
     pet.menu = m
+
+
+def _tray_checked(menu, index, root):
+    """读取 Tk 菜单条目当前的勾选/单选状态（供托盘菜单生成勾选标记）。"""
+    try:
+        typ = menu.type(index)
+        var = menu.entrycget(index, "variable")
+        cur = root.getvar(var)
+        if typ == "checkbutton":
+            if isinstance(cur, bool):
+                return cur
+            return str(cur).strip().lower() not in ("", "0", "false", "no", "off")
+        value = menu.entrycget(index, "value")
+        try:
+            return float(cur) == float(value)
+        except (TypeError, ValueError):
+            return str(cur) == str(value)
+    except Exception:
+        return False
+
+
+def _tray_invoke(post, menu, index):
+    """托盘点击：把 Tk 菜单条目的调用转回主线程执行（主线程调用 menu.invoke）。"""
+    def _on_click(icon, item):
+        post(("menu", menu, index))
+    return _on_click
+
+
+def build_tray_menu(pet, post, pystray=None):
+    """构建托盘右键菜单：顶部保留显示/隐藏与点击穿透开关，其后包含完整右键菜单。
+
+    直接从当前 Tk 右键菜单实时遍历生成，条目、子菜单、勾选/单选状态与
+    右键菜单保持一致；实际动作由主线程执行 ``menu.invoke(index)``。
+    菜单为纯数据快照（不把 Tk 调用留给托盘线程），由主线程在状态变化后重建。
+    """
+    if pystray is None:
+        import pystray
+
+    def items_from(menu):
+        items = []
+        end = menu.index("end")
+        if end is None:
+            return items
+        for i in range(end + 1):
+            typ = menu.type(i)
+            if typ == "separator":
+                items.append(pystray.Menu.SEPARATOR)
+                continue
+            if typ == "cascade":
+                sub = pet.root.nametowidget(menu.entrycget(i, "menu"))
+                items.append(pystray.MenuItem(
+                    str(menu.entrycget(i, "label")),
+                    pystray.Menu(*items_from(sub))))
+                continue
+            if typ not in ("command", "checkbutton", "radiobutton"):
+                continue
+            label = str(menu.entrycget(i, "label"))
+            kwargs = {}
+            if typ in ("checkbutton", "radiobutton"):
+                checked = _tray_checked(menu, i, pet.root)
+                kwargs["checked"] = lambda item, v=checked: v
+            if typ == "radiobutton":
+                kwargs["radio"] = True
+            items.append(pystray.MenuItem(
+                label, _tray_invoke(post, menu, i), **kwargs))
+        return items
+
+    click_checked = bool(getattr(pet, "_clickthrough_on", False))
+    top = [
+        pystray.MenuItem(
+            pet.tr("tray_toggle"),
+            lambda icon, item: post("toggle")),
+        pystray.MenuItem(
+            pet.tr("menu_clickthrough"),
+            lambda icon, item: post("toggle_clickthrough"),
+            checked=lambda item, v=click_checked: v),
+        pystray.Menu.SEPARATOR,
+    ] + items_from(pet.menu)
+    return pystray.Menu(*top)

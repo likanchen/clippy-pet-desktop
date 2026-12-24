@@ -164,7 +164,7 @@ DEFAULT_SETTINGS_FILE = os.path.join(USER_DATA_DIR, "settings.json")
 LEGACY_SETTINGS_FILE = DEFAULT_SETTINGS_FILE
 
 # ---------------- OTA 更新（GitHub Releases） ----------------
-APP_VERSION = "0.2.23"
+APP_VERSION = "0.2.24"
 clippy_ota.USER_AGENT = "ClippyPet/%s" % APP_VERSION
 GITHUB_REPO = "likanchen/clippy-pet-desktop"
 GITHUB_API_LATEST = "https://api.github.com/repos/%s/releases/latest" % GITHUB_REPO
@@ -1171,7 +1171,7 @@ TR = {
         "settings_fallback_msg": "程序目录不可写，设置将改存到用户数据目录（%LOCALAPPDATA%\\ClippyPet）。",
         "tray_status_dnd": "Clippy Pet · 免打扰中",
         "tray_status_paused": "Clippy Pet · 提醒已暂停",
-        "tray_status_clickthrough": "Clippy Pet · 点击穿透中（托盘右键可关闭）",
+        "tray_status_clickthrough": "Clippy Pet · 点击穿透中（可在托盘菜单关闭）",
         "tray_status_hidden": "Clippy Pet · 已隐藏",
         "menu_sound_volume": "音量",
         "menu_sound_custom": "选择自定义提示音（WAV）…",
@@ -1311,8 +1311,7 @@ TR = {
         "hotkey_conflict": "该组合键已被「{n}」使用",
         "tray_toggle": "显示/隐藏 Clippy",
         "clickthrough_on_msg": "已开启点击穿透",
-        "menu_clickthrough_off": "关闭点击穿透模式",
-        "clickthrough_hint": "已开启点击穿透。\n宠物不再接收点击，可在托盘图标右键菜单关闭。",
+        "clickthrough_hint": "已开启点击穿透。\n宠物不再接收点击，可在托盘菜单的「点击穿透模式」关闭。",
         "clickthrough_off_msg": "已关闭点击穿透",
         "clickthrough_fail": "点击穿透切换失败（未改动当前状态）",
         "clickthrough_no_tray": "托盘图标不可用，无法安全开启点击穿透（否则将无法关闭）。",
@@ -1502,7 +1501,7 @@ TR = {
         "settings_fallback_msg": "The app folder is not writable; settings will be saved to the user data folder (%LOCALAPPDATA%\\ClippyPet).",
         "tray_status_dnd": "Clippy Pet · Do Not Disturb",
         "tray_status_paused": "Clippy Pet · Reminders paused",
-        "tray_status_clickthrough": "Clippy Pet · Click-through on (disable from tray)",
+        "tray_status_clickthrough": "Clippy Pet · Click-through on (disable from tray menu)",
         "tray_status_hidden": "Clippy Pet · Hidden",
         "menu_sound_volume": "Volume",
         "menu_sound_custom": "Choose custom sound (WAV)…",
@@ -1642,8 +1641,7 @@ TR = {
         "hotkey_conflict": "Already used by {n}",
         "tray_toggle": "Show/hide Clippy",
         "clickthrough_on_msg": "Click-through enabled",
-        "menu_clickthrough_off": "Disable click-through",
-        "clickthrough_hint": "Click-through enabled.\nThe pet no longer receives clicks; disable it from the tray icon menu.",
+        "clickthrough_hint": "Click-through enabled.\nThe pet no longer receives clicks; disable it from the tray menu's \"Click-through mode\".",
         "clickthrough_off_msg": "Click-through disabled",
         "clickthrough_fail": "Could not toggle click-through (state unchanged)",
         "clickthrough_no_tray": "Tray icon unavailable; click-through was not enabled because it could not be turned off safely.",
@@ -2047,17 +2045,23 @@ class ClippyPet(ActionHotkeyMixin, ReminderMixin):
                 targets.append(DEFAULT_SETTINGS_FILE)
         except OSError:
             pass
-        for target in targets:
-            try:
-                _settings.write_settings(target, data)
-                if target != SETTINGS_FILE:
-                    # exe 目录只读（如 Program Files）：退到用户数据目录并提示一次
-                    _diag("SETTINGS-FALLBACK %s" % target)
-                    self._notify_settings_fallback()
-                return True
-            except OSError:
-                logger.exception("Cannot save settings: %s", target)
-        return False
+        try:
+            for target in targets:
+                try:
+                    _settings.write_settings(target, data)
+                    if target != SETTINGS_FILE:
+                        # exe 目录只读（如 Program Files）：退到用户数据目录并提示一次
+                        _diag("SETTINGS-FALLBACK %s" % target)
+                        self._notify_settings_fallback()
+                    return True
+                except OSError:
+                    logger.exception("Cannot save settings: %s", target)
+            return False
+        finally:
+            # 状态变化可能只更新了 Tk 变量（未重建 Tk 菜单），同步刷新托盘菜单
+            refresh = getattr(self, "_refresh_tray_menu", None)
+            if callable(refresh):
+                refresh()
 
     def _notify_settings_fallback(self):
         if getattr(self, "_settings_fallback_notified", False):
@@ -2184,6 +2188,9 @@ class ClippyPet(ActionHotkeyMixin, ReminderMixin):
         except Exception as e:
             self.auto_var.set(self.autostart_on)   # 失败回滚勾选状态
             self.say("%s: %s" % (self.tr("menu_auto"), e), auto_hide_ms=4000)
+        refresh = getattr(self, "_refresh_tray_menu", None)
+        if callable(refresh):
+            refresh()
 
     # ---------- 全局快捷键动画 ----------
     def _stop_hotkey_poll(self):
@@ -3443,6 +3450,9 @@ class ClippyPet(ActionHotkeyMixin, ReminderMixin):
 
     def _build_menu(self):
         _menu.build_menu(self)
+        refresh = getattr(self, "_refresh_tray_menu", None)
+        if callable(refresh):
+            refresh()
 
     def _do_act(self, sem):
         self.play_semantic(sem, on_done=self._idle_next)
@@ -3538,21 +3548,48 @@ class ClippyPet(ActionHotkeyMixin, ReminderMixin):
         self._skin_switching = False
         self._idle_next()
 
+    def _sync_menu_vars(self):
+        """把菜单用 Tk 变量同步到当前状态（右键菜单/托盘菜单展开前调用）。"""
+        pairs = (
+            ("water_var", "water_enabled"),
+            ("ex_var", "exercise_enabled"),
+            ("eye_var", "eye_enabled"),
+            ("quiet_var", "quiet_enabled"),
+            ("quiet2_var", "quiet2_enabled"),
+            ("pin_var", "pin_on"),
+            ("clickthrough_var", "_clickthrough_on"),
+            ("dnd_var", "dnd_on"),
+            ("auto_var", "autostart_on"),
+            ("hotkey_var", "hotkey_on"),
+            ("action_hotkey_var", "action_hotkey_on"),
+            ("sound_var", "sound_on"),
+            ("sound_choice_var", "sound_choice"),
+            ("sound_volume_var", "sound_volume"),
+            ("auto_update_var", "auto_check_update"),
+            ("interval_var", "update_check_hours"),
+            ("zoom_var", "zoom"),
+            ("skin_var", "skin"),
+            ("theme_var", "bubble_theme"),
+        )
+        for var_name, attr in pairs:
+            var = getattr(self, var_name, None)
+            if var is None or not hasattr(self, attr):
+                continue
+            try:
+                var.set(getattr(self, attr))
+            except (tk.TclError, ValueError, TypeError):
+                pass
+        eye_var = getattr(self, "eye_interval_var", None)
+        if eye_var is not None:
+            try:
+                eye_var.set(max(
+                    1, int(getattr(self, "eye_interval", 20 * 60000)
+                           // 60000)))
+            except (tk.TclError, ValueError, TypeError):
+                pass
+
     def _popup_menu(self, event):
-        self.water_var.set(self.water_enabled)
-        self.ex_var.set(self.exercise_enabled)
-        self.pin_var.set(self.pin_on)
-        self.dnd_var.set(self.dnd_on)
-        self.auto_var.set(self.autostart_on)
-        self.skin_var.set(self.skin)
-        self.sound_var.set(self.sound_on)
-        self.sound_choice_var.set(self.sound_choice)
-        if hasattr(self, "quiet_var"):
-            self.quiet_var.set(self.quiet_enabled)
-        if hasattr(self, "quiet2_var"):
-            self.quiet2_var.set(self.quiet2_enabled)
-        if hasattr(self, "auto_update_var"):
-            self.auto_update_var.set(self.auto_check_update)
+        self._sync_menu_vars()
         self.menu.tk_popup(event.x_root, event.y_root)
 
     def _set_reminder_enabled(self, kind, enabled):
@@ -3903,18 +3940,8 @@ class ClippyPet(ActionHotkeyMixin, ReminderMixin):
         def post(action):
             self._tray_q.put(action)
 
-        menu = pystray.Menu(
-            pystray.MenuItem(lambda item: self.tr("tray_toggle"),
-                             lambda icon, item: post("toggle")),
-            pystray.MenuItem(lambda item: self.tr("menu_check_update"),
-                             lambda icon, item: post("update")),
-            pystray.MenuItem(
-                lambda item: self.tr("menu_clickthrough_off"),
-                lambda icon, item: post("no_clickthrough")),
-            pystray.Menu.SEPARATOR,
-            pystray.MenuItem(lambda item: self.tr("menu_exit"),
-                             lambda icon, item: post("quit")),
-        )
+        self._sync_menu_vars()
+        menu = _menu.build_tray_menu(self, post, pystray=pystray)
         try:
             self._tray = pystray.Icon("ClippyPet", image, "Clippy Pet", menu)
             # 用 daemon 线程跑 pystray 的消息循环：run_detached() 内部线程不是
@@ -3926,6 +3953,22 @@ class ClippyPet(ActionHotkeyMixin, ReminderMixin):
         except Exception:
             logger.exception("tray start failed")
             self._tray = None
+
+    def _refresh_tray_menu(self):
+        """刷新托盘菜单：结构与勾选状态跟随当前 Tk 右键菜单。"""
+        tray = getattr(self, "_tray", None)
+        if tray is None or getattr(self, "_quitting", False):
+            return
+        if not hasattr(tray, "update_menu"):
+            return
+        try:
+            sync = getattr(self, "_sync_menu_vars", None)
+            if callable(sync):
+                sync()
+            # 重建纯数据菜单快照（不在托盘线程访问 Tk）；setter 内部会 update_menu
+            tray.menu = _menu.build_tray_menu(self, self._tray_q.put)
+        except Exception:
+            logger.exception("tray menu refresh failed")
 
     def _set_tray_badge(self, show):
         """切换托盘图标的「更新可用」红点角标。"""
@@ -3992,6 +4035,9 @@ class ClippyPet(ActionHotkeyMixin, ReminderMixin):
         self._clickthrough_on = desired
         if hasattr(self, "clickthrough_var"):
             self.clickthrough_var.set(desired)
+        refresh = getattr(self, "_refresh_tray_menu", None)
+        if callable(refresh):
+            refresh()
         if desired:
             # 开启后宠物不再接收点击，明确告知用户可在托盘关闭
             self.say(self.tr("clickthrough_hint"), auto_hide_ms=6000)
@@ -4001,21 +4047,43 @@ class ClippyPet(ActionHotkeyMixin, ReminderMixin):
     def _tray_pump(self):
         if self._quitting:
             return
+        handled = False
         try:
             while True:
                 action = self._tray_q.get_nowait()
+                handled = True
                 if action == "toggle":
                     self._tray_toggle_pet()
-                elif action == "update":
-                    self._check_updates(manual=True)
-                elif action == "no_clickthrough":
-                    self._set_clickthrough(False)
+                elif action == "toggle_clickthrough":
+                    self._set_clickthrough(
+                        not getattr(self, "_clickthrough_on", False))
                 elif action == "quit":
                     self.quit()
+                elif (isinstance(action, tuple) and len(action) == 3
+                      and action[0] == "menu"):
+                    if getattr(self, "_tray_hidden", False):
+                        # 完整菜单沿用右键语义：先显示宠物再执行（退出除外）
+                        try:
+                            label = str(action[1].entrycget(
+                                action[2], "label"))
+                        except Exception:
+                            label = ""
+                        if label != self.tr("menu_exit"):
+                            self._tray_toggle_pet()
+                    try:
+                        action[1].invoke(action[2])
+                    except tk.TclError:
+                        logger.exception("tray menu action failed")
+                elif callable(action):
+                    action()
         except queue.Empty:
             pass
         except Exception:
             logger.exception("tray pump failed")
+        if handled and not getattr(self, "_quitting", False):
+            refresh = getattr(self, "_refresh_tray_menu", None)
+            if callable(refresh):
+                refresh()
 
     def _tray_toggle_pet(self):
         try:

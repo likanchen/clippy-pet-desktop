@@ -887,17 +887,70 @@ class TrayIconTests(unittest.TestCase):
 
 
 class ClickThroughTests(unittest.TestCase):
-    def test_tray_action_disables_clickthrough(self):
+    def test_tray_action_toggles_clickthrough(self):
         x = pet()
         x._clickthrough_on = True
         x._set_clickthrough = Mock()
         x._recheck_display = Mock()
         x.root = Scheduler()
         x._tray_q = __import__("queue").Queue()
-        x._tray_q.put("no_clickthrough")
+        x._tray_q.put("toggle_clickthrough")
         x._quitting = False
         x._tray_pump()
         x._set_clickthrough.assert_called_once_with(False)
+        x._set_clickthrough.reset_mock()
+        x._clickthrough_on = False
+        x._tray_q.put("toggle_clickthrough")
+        x._tray_pump()
+        x._set_clickthrough.assert_called_once_with(True)
+
+    def test_tray_menu_action_invokes_tk_entry_and_refreshes(self):
+        x = pet()
+        x._quitting = False
+        x._tray_q = __import__("queue").Queue()
+        menu = Mock()
+        x._refresh_tray_menu = Mock()
+        x._tray_q.put(("menu", menu, 7))
+        x._tray_pump()
+        menu.invoke.assert_called_once_with(7)
+        x._refresh_tray_menu.assert_called_once_with()
+
+    def test_tray_menu_action_shows_hidden_pet_unless_exit(self):
+        x = pet()
+        x._quitting = False
+        x._tray_q = __import__("queue").Queue()
+        x._tray_hidden = True
+        x._tray_toggle_pet = Mock()
+        x._refresh_tray_menu = Mock()
+        menu = Mock()
+        menu.entrycget.return_value = x.tr("menu_pin")
+        x._tray_q.put(("menu", menu, 4))
+        x._tray_pump()
+        x._tray_toggle_pet.assert_called_once_with()
+        menu.invoke.assert_called_once_with(4)
+        x._tray_toggle_pet.reset_mock()
+        menu.invoke.reset_mock()
+        menu.entrycget.return_value = x.tr("menu_exit")
+        x._tray_q.put(("menu", menu, 9))
+        x._tray_pump()
+        x._tray_toggle_pet.assert_not_called()
+        menu.invoke.assert_called_once_with(9)
+
+    def test_refresh_tray_menu_syncs_and_updates(self):
+        x = pet()
+        x._tray = Mock()
+        x._tray_q = __import__("queue").Queue()
+        x._quitting = False
+        x._sync_menu_vars = Mock()
+        sentinel = object()
+        with patch.object(cp._menu, "build_tray_menu",
+                          return_value=sentinel) as build:
+            cp.ClippyPet._refresh_tray_menu(x)
+        x._sync_menu_vars.assert_called_once_with()
+        self.assertIs(x._tray.menu, sentinel)
+        self.assertIs(build.call_args[0][0], x)
+        x._tray = None
+        cp.ClippyPet._refresh_tray_menu(x)   # 无托盘时不报错
 
     def test_set_clickthrough_updates_var_and_hint(self):
         x = pet()

@@ -1,5 +1,5 @@
 # -*- coding: utf-8 -*-
-"""v0.2.23 新功能真实 Tk 回归（隔离 LOCALAPPDATA）：
+"""v0.2.24 新功能真实 Tk 回归（隔离 LOCALAPPDATA）：
 会话锁屏监听、健康模式/护眼、日程、待办、主题、台词包、动作热键、诊断导出。
 由 tests/run_legacy_ui.py 以独立进程运行。"""
 import ctypes
@@ -11,9 +11,11 @@ import time
 import types
 import zipfile
 from ctypes import wintypes
+from unittest.mock import patch
 
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 import clippy_pet as cp
+import clippy_menu as cm
 import clippy_session as cs
 
 _tmpdir = tempfile.mkdtemp()
@@ -71,6 +73,138 @@ assert any(pet.tr(k) in health_labels for k in ("health_enable", "health_disable
 assert health_labels.index(pet.tr("menu_water")) < health_labels.index(pet.tr("menu_ex")) \
     < health_labels.index(pet.tr("menu_eye")), health_labels
 print("MENU LAYOUT OK")
+
+# 0b) 托盘菜单：显示/隐藏 + 点击穿透开关，后接完整右键菜单（含子菜单/勾选/单选）
+import pystray
+
+
+def _tk_menu_tree(menu):
+    out = []
+    end = menu.index("end")
+    if end is None:
+        return out
+    for i in range(end + 1):
+        typ = menu.type(i)
+        if typ == "separator":
+            out.append(None)
+            continue
+        if typ == "tearoff":
+            continue
+        label = str(menu.entrycget(i, "label"))
+        if typ == "cascade":
+            sub = pet.root.nametowidget(menu.entrycget(i, "menu"))
+            out.append(("cascade", label, _tk_menu_tree(sub)))
+        elif typ in ("checkbutton", "radiobutton"):
+            cur = pet.root.getvar(str(menu.entrycget(i, "variable")))
+            if typ == "checkbutton":
+                checked = cur if isinstance(cur, bool) else \
+                    str(cur).strip().lower() not in ("", "0", "false", "no", "off")
+                out.append(("check", label, bool(checked)))
+            else:
+                val = str(menu.entrycget(i, "value"))
+                try:
+                    checked = float(str(cur)) == float(val)
+                except (TypeError, ValueError):
+                    checked = str(cur) == val
+                out.append(("radio", label, bool(checked)))
+        else:
+            out.append(("command", label))
+    return out
+
+
+def _tray_menu_tree(items):
+    out = []
+    for it in items:
+        if it is pystray.Menu.SEPARATOR:
+            out.append(None)
+        elif it.submenu is not None:
+            out.append(("cascade", it.text, _tray_menu_tree(list(it.submenu))))
+        elif it.checked is not None:
+            out.append(("radio" if it.radio else "check", it.text,
+                        bool(it.checked)))
+        else:
+            out.append(("command", it.text))
+    return out
+
+
+def _tray_find(items, label):
+    for it in items:
+        if it is pystray.Menu.SEPARATOR:
+            continue
+        if it.submenu is not None:
+            hit = _tray_find(list(it.submenu), label)
+            if hit is not None:
+                return hit
+        elif it.text == label:
+            return it
+    return None
+
+
+def _entry_index(menu, label):
+    end = menu.index("end") or 0
+    for i in range(end + 1):
+        if menu.type(i) != "separator" and \
+                str(menu.entrycget(i, "label")) == label:
+            return i
+    raise AssertionError((label, _menu_labels(menu)))
+
+
+posted = []
+tray_items = list(cm.build_tray_menu(pet, posted.append))
+assert tray_items[0].text == pet.tr("tray_toggle"), tray_items[0].text
+assert tray_items[1].text == pet.tr("menu_clickthrough"), tray_items[1].text
+assert tray_items[2] is pystray.Menu.SEPARATOR
+assert _tray_menu_tree(tray_items[3:]) == _tk_menu_tree(pet.menu), \
+    "tray menu must mirror the full right-click menu"
+assert _tray_find(tray_items, pet.tr("menu_check_update")) is not None
+assert _tray_find(tray_items, pet.tr("menu_clickthrough")) is not None
+# 点击穿透开关的勾选状态随实际状态变化
+pet._clickthrough_on = False
+assert list(cm.build_tray_menu(pet, posted.append))[1].checked is False
+pet._clickthrough_on = True
+assert list(cm.build_tray_menu(pet, posted.append))[1].checked is True
+pet._clickthrough_on = False
+# 普通勾选项（如置顶）的勾选来自 Tk 变量
+old_pin = pet.pin_on
+pet.pin_var.set(not old_pin)
+pin_item = _tray_find(list(cm.build_tray_menu(pet, posted.append)),
+                      pet.tr("menu_pin"))
+assert pin_item is not None and pin_item.checked is (not old_pin)
+pet.pin_var.set(old_pin)
+# 快捷开关回调：显示/隐藏、点击穿透
+posted.clear()
+tray_items[0](None)
+tray_items[1](None)
+assert posted == ["toggle", "toggle_clickthrough"], posted
+# 托盘快捷开关切换穿透（主线程泵执行，patch 掉 Win32 调用）
+posted.clear()
+old_click = pet._clickthrough_on
+with patch.object(cp, "set_clickthrough", return_value=True), \
+        patch.object(pet, "say"), patch.object(pet, "_tray", object()), \
+        patch.object(pet, "_refresh_tray_menu"):
+    pet._tray_q.put("toggle_clickthrough")
+    pet._tray_pump()
+    assert pet._clickthrough_on is True
+    assert pet.clickthrough_var.get() is True
+    pet._tray_q.put("toggle_clickthrough")
+    pet._tray_pump()
+    assert pet._clickthrough_on is False
+assert pet._clickthrough_on == old_click
+# 托盘完整菜单条目经主线程调用 Tk menu.invoke，与右键菜单共用同一命令
+win_menu = pet.root.nametowidget(
+    root_menu.entrycget(root_labels.index(pet.tr("menu_window")), "menu"))
+pin_idx = _entry_index(win_menu, pet.tr("menu_pin"))
+posted.clear()
+with patch.object(pet, "_refresh_tray_menu"):
+    pet._tray_q.put(("menu", win_menu, pin_idx))
+    pet._tray_pump()
+    pump(0.05)
+    assert pet.pin_on is (not old_pin), (pet.pin_on, old_pin)
+    pet._tray_q.put(("menu", win_menu, pin_idx))
+    pet._tray_pump()
+    pump(0.05)
+    assert pet.pin_on is old_pin, (pet.pin_on, old_pin)
+print("TRAY MENU OK")
 
 
 # 1) 会话监听线程 + message-only 窗口
