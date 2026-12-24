@@ -19,7 +19,7 @@ AppsAndFeaturesEntries:
 Installers:
   - Architecture: x64
     InstallerUrl: https://github.com/likanchen/clippy-pet-desktop/releases/download/v0.2.23/ClippyPet-v0.2.23-setup.exe
-    InstallerSha256: 210BE5F785DA887CCF6E722E96BC1EC0354D408BB0AD865CC8D3D1815452FFE2
+    InstallerSha256: BA22AE3F393C846244FB4CDE8A317793857CBB076AE39CB61711434ACD2C40E9
     ProductCode: '{8F5D2E7A-3C7B-4D1A-9F2E-5B7C9D1E3F4A}_is1'
 ManifestType: installer
 ManifestVersion: 1.6.0
