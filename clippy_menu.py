@@ -17,21 +17,11 @@ def build_menu(pet):
     SOUND_KEYS = _ctx["sound_keys"]
     m = tk.Menu(pet.root, tearoff=0, font=_menu_font(10))
 
-    # ---- 提醒（喝水/锻炼/安静时段/暂停） ----
+    # ---- 提醒（稍后提醒 / 安静时段） ----
     rm = tk.Menu(m, tearoff=0, font=_menu_font(10))
-    pet.water_var = tk.BooleanVar(value=pet.water_enabled)
-    pet.ex_var = tk.BooleanVar(value=pet.exercise_enabled)
-    rm.add_checkbutton(label=pet.tr("menu_water"), variable=pet.water_var,
-                       command=pet._toggle_water)
-    rm.add_command(label=pet.tr("menu_water_settings"),
-                   command=pet._water_settings)
-    rm.add_checkbutton(label=pet.tr("menu_ex"), variable=pet.ex_var,
-                       command=pet._toggle_exercise)
-    rm.add_command(label=pet.tr("menu_ex_settings"),
-                   command=pet._exercise_settings)
-    rm.add_separator()
     rm.add_command(label=pet.tr("menu_snooze"),
                    command=pet._snooze_settings)
+    rm.add_separator()
     pet.quiet_var = tk.BooleanVar(value=pet.quiet_enabled)
     rm.add_checkbutton(label=pet.tr("menu_quiet_on"),
                        variable=pet.quiet_var, command=pet._toggle_quiet)
@@ -93,6 +83,18 @@ def build_menu(pet):
         label=pet.tr("health_disable" if pet._health_mode_active()
                       else "health_enable"),
         command=pet._toggle_health_mode)
+    hm.add_separator()
+    # 喝水 / 锻炼提醒及其设置归入健康模式
+    pet.water_var = tk.BooleanVar(value=pet.water_enabled)
+    hm.add_checkbutton(label=pet.tr("menu_water"), variable=pet.water_var,
+                       command=pet._toggle_water)
+    hm.add_command(label=pet.tr("menu_water_settings"),
+                   command=pet._water_settings)
+    pet.ex_var = tk.BooleanVar(value=pet.exercise_enabled)
+    hm.add_checkbutton(label=pet.tr("menu_ex"), variable=pet.ex_var,
+                       command=pet._toggle_exercise)
+    hm.add_command(label=pet.tr("menu_ex_settings"),
+                   command=pet._exercise_settings)
     hm.add_separator()
     pet.eye_var = tk.BooleanVar(value=getattr(pet, "eye_enabled", False))
     hm.add_checkbutton(label=pet.tr("menu_eye"), variable=pet.eye_var,

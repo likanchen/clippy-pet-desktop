@@ -1,5 +1,5 @@
 # -*- coding: utf-8 -*-
-"""v0.2.22 新功能真实 Tk 回归（隔离 LOCALAPPDATA）：
+"""v0.2.23 新功能真实 Tk 回归（隔离 LOCALAPPDATA）：
 会话锁屏监听、健康模式/护眼、日程、待办、主题、台词包、动作热键、诊断导出。
 由 tests/run_legacy_ui.py 以独立进程运行。"""
 import ctypes
@@ -55,10 +55,21 @@ assert pet.tr("menu_export_diag") not in root_labels, root_labels
 ridx = root_labels.index(pet.tr("menu_reminders"))
 reminders_menu = pet.root.nametowidget(root_menu.entrycget(ridx, "menu"))
 reminder_labels = _menu_labels(reminders_menu)
-for k in ("menu_water", "menu_ex", "menu_snooze", "menu_quiet", "menu_quiet2"):
+for k in ("menu_snooze", "menu_quiet", "menu_quiet2"):
     assert pet.tr(k) in reminder_labels, (k, reminder_labels)
+for k in ("menu_water", "menu_water_settings", "menu_ex", "menu_ex_settings"):
+    assert pet.tr(k) not in reminder_labels, (k, reminder_labels)
 for k in top_keys[1:]:
     assert pet.tr(k) not in reminder_labels, (k, reminder_labels)
+hidx = root_labels.index(pet.tr("menu_health"))
+health_menu = pet.root.nametowidget(root_menu.entrycget(hidx, "menu"))
+health_labels = _menu_labels(health_menu)
+for k in ("menu_water", "menu_water_settings", "menu_ex", "menu_ex_settings",
+          "menu_eye", "menu_eye_interval"):
+    assert pet.tr(k) in health_labels, (k, health_labels)
+assert any(pet.tr(k) in health_labels for k in ("health_enable", "health_disable")), health_labels
+assert health_labels.index(pet.tr("menu_water")) < health_labels.index(pet.tr("menu_ex")) \
+    < health_labels.index(pet.tr("menu_eye")), health_labels
 print("MENU LAYOUT OK")
 
 
