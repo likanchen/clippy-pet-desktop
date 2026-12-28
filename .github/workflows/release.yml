@@ -10,20 +10,44 @@ on:
         description: "Version without leading v (e.g. 0.2.10)"
         required: true
 
+# 顶层只读：测试复用 test-suite.yml（只读）；仅 release job 提升为 contents: write，
+# 供上传 Release、提交 winget 清单，以及（尽力而为的）构建来源证明使用。
 permissions:
-  contents: write
+  contents: read
+
+concurrency:
+  group: release-${{ github.ref }}
+  cancel-in-progress: false
 
 jobs:
+  test:
+    name: Test suite
+    uses: ./.github/workflows/test-suite.yml
+    with:
+      build: false
+    permissions:
+      contents: read
+
   release:
+    needs: test
     runs-on: windows-latest
+    timeout-minutes: 45
+    permissions:
+      contents: write
+      id-token: write
+      attestations: write
     env:
       PYTHONUTF8: "1"
       PYTHONIOENCODING: "utf-8"
       WIN_CERT_PFX: ${{ secrets.WINDOWS_CERT_PFX }}
       WIN_CERT_PASSWORD: ${{ secrets.WINDOWS_CERT_PASSWORD }}
     steps:
-      - uses: actions/checkout@v7
-      - uses: actions/setup-python@v7
+      - name: Checkout (full history for winget manifest rebase)
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          fetch-depth: 0
+      - name: Set up Python 3.11
+        uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7
         with:
           python-version: "3.11"
           cache: pip
@@ -32,29 +56,25 @@ jobs:
         run: python -m pip install --upgrade pip -r requirements.txt
       - name: Resolve version
         shell: bash
+        env:
+          INPUT_VERSION: ${{ inputs.version }}
         run: |
-          if [ -n "${{ inputs.version }}" ]; then
-            echo "VERSION=${{ inputs.version }}" >> "$GITHUB_ENV"
+          if [ -n "$INPUT_VERSION" ]; then
+            VERSION="$INPUT_VERSION"
           else
-            echo "VERSION=${GITHUB_REF_NAME#v}" >> "$GITHUB_ENV"
+            VERSION="${GITHUB_REF_NAME#v}"
           fi
-      - name: Static checks
-        run: python -m ruff check clippy_pet.py clippy_bubble.py clippy_ota.py clippy_win.py clippy_settings.py clippy_update_helper.py clippy_sound.py clippy_session.py clippy_reminders.py clippy_actions.py clippy_menu.py make_artifacts.py make_installer.py make_winget_manifest.py make_release.py
-      - name: Type checks (mypy pure modules)
-        run: python -m mypy
-      - name: Run tests
-        run: >-
-          python -X faulthandler -c "import faulthandler,unittest,sys;
-          faulthandler.dump_traceback_later(300,exit=True);
-          r=unittest.TextTestRunner(verbosity=2).run(
-          unittest.defaultTestLoader.discover('tests'));
-          sys.exit(0 if r.wasSuccessful() else 1)"
-      - name: GUI smoke test (Tk)
-        run: python -X utf8 tests/smoke_test.py
-      - name: Legacy UI regression scripts (Tk)
-        run: python -X utf8 tests/run_legacy_ui.py
-      - name: Visual regression baselines (1x–2x + themes)
-        run: python -X utf8 tests/visual_regression.py
+          VERSION="${VERSION#v}"
+          if [ -z "$VERSION" ]; then
+            echo "empty version (tag or workflow_dispatch input required)" >&2
+            exit 1
+          fi
+          echo "VERSION=$VERSION" >> "$GITHUB_ENV"
+          echo "RELEASE_NOTES=build/release-notes-v$VERSION.md" >> "$GITHUB_ENV"
+          echo "resolved version: v$VERSION"
+      - name: Extract release notes from CHANGELOG
+        shell: pwsh
+        run: python make_release_notes.py --version "$env:VERSION" --output "$env:RELEASE_NOTES"
       - name: Build onefile
         shell: pwsh
         run: python -m PyInstaller --noconfirm --clean "ClippyPet-v$env:VERSION.spec"
@@ -112,19 +132,22 @@ jobs:
           if (-not $ok) { throw "packaged exe did not start (pet_diag.log missing MAINLOOP-START)" }
       - name: OTA end-to-end self-test (onefile + onedir)
         run: python -X utf8 tests/ota_e2e.py
-      - name: Generate winget manifests (after signing)
+      - name: Generate and validate winget manifests
         if: env.ISCC != ''
-        run: python make_winget_manifest.py --no-validate
+        run: python make_winget_manifest.py --version "$env:VERSION"
       - name: Package artifacts (zip + SHA256SUMS)
         shell: pwsh
         run: python make_artifacts.py $env:VERSION
-      - name: Create or update GitHub Release (idempotent)
+      - name: Create or update GitHub Release (idempotent; notes from CHANGELOG)
         shell: pwsh
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
+          $PSNativeCommandUseErrorActionPreference = $false
           $tag = "${{ github.ref_name }}"
           if ("${{ github.event_name }}" -ne "push") { $tag = "v$env:VERSION" }
+          $notes = $env:RELEASE_NOTES
+          if (-not (Test-Path $notes)) { throw "missing release notes file: $notes" }
           $files = @(
             "dist/ClippyPet-v$env:VERSION.exe",
             "dist/ClippyPet-v$env:VERSION-windows.zip",
@@ -137,8 +160,12 @@ jobs:
           gh release view $tag *> $null
           if ($LASTEXITCODE -eq 0) { $exists = $true }
           if (-not $exists) {
-            gh release create $tag --title "ClippyPet $tag" --generate-notes
+            gh release create $tag --title "ClippyPet $tag" --notes-file $notes
             if ($LASTEXITCODE -ne 0) { throw "release create failed" }
+          } else {
+            # 幂等重跑：用 CHANGELOG 提取的 notes 刷新已有 release（不依赖 --generate-notes）
+            gh release edit $tag --notes-file $notes
+            if ($LASTEXITCODE -ne 0) { throw "release edit (notes) failed" }
           }
           # 逐个上传并重试：gh 批量上传偶发 HTTP 404（已知问题）
           foreach ($f in $files) {
@@ -150,3 +177,49 @@ jobs:
             if (-not $ok) { throw "upload failed: $f" }
             Write-Host "uploaded $f"
           }
+      - name: Attest build provenance (best effort; never blocks release)
+        continue-on-error: true
+        uses: actions/attest-build-provenance@4d101475d8b20a2381f78447822ac1eab6504dd8 # v4
+        with:
+          subject-path: "dist/ClippyPet-v*"
+      - name: Commit winget manifests to main (idempotent; rebase on race)
+        if: env.ISCC != ''
+        shell: pwsh
+        run: |
+          $PSNativeCommandUseErrorActionPreference = $false
+          $ErrorActionPreference = 'Stop'
+          $manifestDir = "packaging/winget/manifests/l/likanchen/ClippyPet/$env:VERSION"
+          $files = @(
+            "$manifestDir/likanchen.ClippyPet.yaml",
+            "$manifestDir/likanchen.ClippyPet.installer.yaml",
+            "$manifestDir/likanchen.ClippyPet.locale.en-US.yaml"
+          )
+          foreach ($f in $files) {
+            if (-not (Test-Path $f)) { throw "missing winget manifest: $f" }
+          }
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git add -- $files
+          git diff --cached --quiet
+          if ($LASTEXITCODE -eq 0) {
+            Write-Host "winget manifests for v$env:VERSION already committed; nothing to do"
+            exit 0
+          }
+          git commit -m "chore(winget): pin v$env:VERSION installer SHA256 to the published CI release asset"
+          if ($LASTEXITCODE -ne 0) { throw "winget manifest commit failed" }
+          for ($i = 1; $i -le 5; $i++) {
+            git push origin "HEAD:main"
+            if ($LASTEXITCODE -eq 0) {
+              Write-Host "committed winget manifests for v$env:VERSION to main"
+              exit 0
+            }
+            Write-Warning "push to main rejected (attempt $i); rebasing onto origin/main"
+            git fetch origin main
+            if ($LASTEXITCODE -ne 0) { throw "git fetch origin main failed" }
+            git rebase origin/main
+            if ($LASTEXITCODE -ne 0) {
+              git rebase --abort 2>$null
+              throw "rebase onto origin/main failed; winget manifest commit was not pushed"
+            }
+          }
+          throw "failed to push winget manifests to main after 5 attempts"

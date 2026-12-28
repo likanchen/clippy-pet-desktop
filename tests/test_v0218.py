@@ -130,7 +130,7 @@ class ClickThroughGuardTests(unittest.TestCase):
         x = pet()
         x._tray = None
         x.clickthrough_var = Mock()
-        with patch.object(cp, "set_clickthrough") as st:
+        with patch.object(cp._tray_mod, "set_clickthrough") as st:
             cp.ClippyPet._set_clickthrough(x, True)
         st.assert_not_called()
         self.assertFalse(x._clickthrough_on)
@@ -142,7 +142,8 @@ class ClickThroughGuardTests(unittest.TestCase):
         x = pet()
         x._tray = object()
         x.clickthrough_var = Mock()
-        with patch.object(cp, "set_clickthrough", return_value=True):
+        with patch.object(cp._tray_mod, "set_clickthrough",
+                          return_value=True):
             cp.ClippyPet._set_clickthrough(x, True)
         self.assertTrue(x._clickthrough_on)
         self.assertEqual(x.say.call_args[0][0], "clickthrough_hint")

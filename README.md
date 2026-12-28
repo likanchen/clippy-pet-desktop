@@ -84,14 +84,15 @@
 - **onedir 版也支持自动更新**：下载 `-windows-dir.zip` → 校验 → 解压 → 辅助脚本等待旧进程退出 → 备份并就地替换 `_internal`/exe → 启动新版本校验；失败自动回滚旧版并写入失败标记，成功后清理旧版
 - **诊断导出**：设置 →「导出诊断包…」生成 zip（版本/平台/路径信息 + 脱敏设置 + 轮转日志），自定义提示音只保留文件名、镜像地址去除凭据、不包含提醒历史
 - **日志轮转**：诊断日志超过 1 MiB 自动轮转为 `.1`，避免无限增长
-- **系统托盘**：托盘右键菜单顶部保留「显示/隐藏 Clippy」与「点击穿透模式」开关，其后直接包含完整右键菜单（提醒 / 暂停提醒 / 定时日程 / 健康模式 / 待办清单 / 番茄钟 / 外观 / 窗口 / 设置等）；从托盘选择完整菜单动作时会先显示宠物再执行（退出除外）；悬停提示会显示当前状态（免打扰 / 提醒暂停 / 点击穿透 / 已隐藏）
+- **系统托盘**：**左键**托盘图标切换显示/隐藏（文案随状态显示「隐藏 Clippy」/「显示 Clippy」）；**右键**菜单顶部保留「点击穿透模式（快捷）」勾选开关，其后直接包含完整右键菜单（提醒 / 暂停提醒 / 定时日程 / 健康模式 / 待办清单 / 番茄钟 / 外观 / 窗口 / 设置等）。隐藏时选纯状态开关（置顶 / 免打扰 / 暂停提醒 / 健康模式 / 喝水 / 锻炼 / 护眼 / 提示音 / 更新间隔等）保持隐藏执行；需要界面或动画的动作（设置、打招呼、提醒历史、换肤、各设置对话框等）会先显示宠物，退出保持静默。托盘菜单只在状态或菜单结构变化时重建；悬停提示会显示当前状态（免打扰 / 提醒暂停 / 点击穿透 / 已隐藏）
+- **设置中心与键盘操作**：气泡设置中心新增健康模式 / 护眼开关与动作热键设置入口；设置气泡菜单支持 `Tab` / `↑` `↓` 选择、`Enter` / `空格` 执行、`Esc` 关闭（带高亮框）；输入框、快捷键与设置对话框已支持 `Enter` 确认 / `Esc` 取消
 - 待机动画自然化：每个待机动作展示 2.5~4.5 秒，经收尾帧优雅切换
 - **台词包**：程序目录或用户数据目录放 `phrases_zh.json` / `phrases_en.json` 覆盖打招呼、喝水、锻炼、护眼文案；右键「重载台词包」即时生效，详见 [docs/phrases.md](docs/phrases.md)
 
 ## 🚀 运行
 
 ### 方式一：安装程序（推荐）
-运行 `ClippyPet-v0.2.24-setup.exe`（Inno Setup，每用户安装到
+运行 `ClippyPet-v0.2.25-setup.exe`（Inno Setup，每用户安装到
 `%LOCALAPPDATA%\Programs\ClippyPet`，无需管理员权限）：自动创建开始菜单快捷方式，
 可选桌面快捷方式和开机自启；卸载可在「设置 → 应用」或开始菜单中完成。
 安装版使用 onedir 目录结构，启动快且支持 OTA 自动更新。
@@ -99,8 +100,8 @@ winget 清单已生成并校验，见 [packaging/winget/README.md](packaging/win
 提交到 winget 社区仓库后即可 `winget install likanchen.ClippyPet`。
 
 ### 方式二：免安装包
-- `ClippyPet-v0.2.24.exe`（onefile 单文件）：双击即用，**无需安装 Python**；适合便携
-- `ClippyPet-v0.2.24-windows-dir.zip`（onedir 目录包）：解压即用，启动更快，支持 OTA 就地更新
+- `ClippyPet-v0.2.25.exe`（onefile 单文件）：双击即用，**无需安装 Python**；适合便携
+- `ClippyPet-v0.2.25-windows-dir.zip`（onedir 目录包）：解压即用，启动更快，支持 OTA 就地更新
 
 ### 方式三：源码运行
 需要 **Python 3.11+**（Pillow 13.0.0 的最低 Python 版本要求）：
@@ -125,31 +126,34 @@ python clippy_pet.py
 - **外观**：表演动作（按皮肤过滤）、大小、换肤、气泡主题、重置窗口位置
 - **窗口**：置顶、点击穿透、全屏免打扰、开机自启、全局快捷键动画与设置、动作热键、提示音与音量、自动检查更新/立即检查/镜像/更新间隔
 - **设置**：提醒与番茄钟设置、快捷键、镜像、检查更新、重置位置、**导出诊断包…**
-- **托盘菜单**：顶部为「显示/隐藏 Clippy」与勾选式「点击穿透模式」开关，后面直接包含上面这份完整右键菜单（含「立即检查更新」「退出」）；菜单随右键菜单自动重建，子菜单与勾选/单选状态保持同步
+- **托盘菜单**：顶部为「隐藏/显示 Clippy」（左键默认项）与勾选式「点击穿透模式（快捷）」开关，后面直接包含上面这份完整右键菜单（含「立即检查更新」「退出」）；与右键菜单共用同一份声明式菜单树，子菜单与勾选/单选状态保持同步
 - 其他：打招呼、提醒历史、重载台词包、关于、语言切换、退出
 
 ## 🛠 打包成 exe
 
 ```bash
-python -m PyInstaller --noconfirm --clean ClippyPet-v0.2.24.spec
-python -m PyInstaller --noconfirm --clean --distpath dist-dir ClippyPet-v0.2.24-dir.spec
+python -m PyInstaller --noconfirm --clean ClippyPet-v0.2.25.spec
+python -m PyInstaller --noconfirm --clean --distpath dist-dir ClippyPet-v0.2.25-dir.spec
 python make_installer.py --require      # 需要 Inno Setup 6（ISCC.exe）
 python make_winget_manifest.py          # 生成并本地校验 winget 清单
 ```
-- 产物：`dist/ClippyPet-v0.2.24.exe`（onefile）、`dist-dir/ClippyPet-v0.2.24/`（onedir）、
-  `dist/ClippyPet-v0.2.24-setup.exe`（安装程序，47 MB 左右）
+- 产物：`dist/ClippyPet-v0.2.25.exe`（onefile）、`dist-dir/ClippyPet-v0.2.25/`（onedir）、
+  `dist/ClippyPet-v0.2.25-setup.exe`（安装程序，47 MB 左右）
 - 生成图标：`python make_icon.py`（从 Clippy 第一帧生成 `clippy.ico`）
 - 配置与轮转错误日志保存到 `%LOCALAPPDATA%\ClippyPet\`；首次启动会读取并迁移 exe / 源码目录中的旧 `settings.json`，旧文件保留。
-- 质量门禁：`ruff`（E9/F/B）覆盖全部运行与构建脚本、`mypy` 校验 5 个纯逻辑模块（`clippy_settings`、`clippy_ota`、`clippy_sound`、`clippy_update_helper`、`clippy_session`）、Dependabot 每周检查 pip 依赖与 Actions。
+- 质量门禁：`ruff check .`（E9/F/B，覆盖运行/构建脚本与 tests）、`mypy` 校验 12 个纯逻辑/脚本模块（`clippy_settings`、`clippy_ota`、`clippy_sound`、`clippy_update_helper`、`clippy_session`、`clippy_win`、`make_*`、`make_release_notes`、`bump_version`；Tk 应用模块逐步纳入）、branch coverage ≥ 40% 门槛、真实托盘回归 `tests/tray_smoke.py`、Python **3.11 + 3.13** 测试矩阵；Dependabot 每周检查 pip 依赖与 Actions。
+- 发布自动化：CI 与 Release 共用 `test-suite.yml`；Release 自动从 `CHANGELOG.md` 提取 notes、构建并校验 winget 清单后由 bot 提交到 main、Actions 固定 commit SHA、附 best-effort 构建来源证明；本地版本升级用 `bump_version.py --version X.Y.Z`（`make_release.py` 复用）。
 
 ## 📁 项目结构
 
 ```
 clippy-pet/
-├── clippy_pet.py            # 主程序（窗口/动画引擎 + 托盘/快捷键/OTA/外观）
+├── clippy_pet.py            # 主程序（窗口/动画引擎 + 快捷键/OTA/外观）
+├── clippy_tray.py           # 系统托盘（图标/角标、菜单刷新、显隐/穿透、托盘动作泵）
+├── clippy_ui_settings.py    # 设置中心气泡菜单与二级设置入口（健康模式/护眼/动作热键等）
 ├── clippy_reminders.py      # 提醒/番茄钟/健康模式/护眼/日程/待办（Mixin）
 ├── clippy_actions.py        # 自定义动作热键（目标校验/配置/执行）
-├── clippy_menu.py           # 右键菜单构建
+├── clippy_menu.py           # 共享声明式菜单模型（Tk 右键菜单 + pystray 托盘菜单）
 ├── clippy_session.py        # 锁屏/睡眠/唤醒监听（独立线程）
 ├── clippy_settings.py       # 设置校验、迁移、原子写与备份
 ├── clippy_ota.py            # 更新检查（ETag/镜像/版本比较/摘要解析）
@@ -159,23 +163,26 @@ clippy-pet/
 ├── packaging/clippy_pet.iss # Inno Setup 安装脚本
 ├── make_installer.py        # 安装程序构建
 ├── make_winget_manifest.py  # winget 清单生成/校验
+├── make_release_notes.py    # 从 CHANGELOG 提取当前版本 release notes
+├── bump_version.py          # 统一版本号 bump（APP_VERSION/spec/README/测试/iss）
 ├── assets/
 │   ├── <皮肤>/        # 10 款皮肤：frames/*.png 精灵帧 + animations.json
 │   └── dl/skins/<皮肤>/     # 原始官方素材（agent.js + map.png）
 ├── extract_skins.py         # 皮肤素材提取脚本（从原始素材重建 assets/<皮肤>/）
-├── ClippyPet-v0.2.24.spec   # PyInstaller 打包配置
-├── ClippyPet-v0.2.24-dir.spec  # onedir 打包配置
+├── ClippyPet-v0.2.25.spec   # PyInstaller 打包配置
+├── ClippyPet-v0.2.25-dir.spec  # onedir 打包配置
 ├── make_icon.py             # exe 图标生成脚本
 ├── launch.py                # 后台启动器（计划任务方式，避免被终端清理）
 ├── run_clippy-pet.bat        # 无控制台启动脚本（经计划任务）
 ├── docs/                    # 截图、动作热键/台词包文档与台词包示例
 ├── packaging/winget/        # winget 清单与上架说明
 └── tests/
-    ├── test_*.py              # 无桌面回归测试（unittest，206 项）
+    ├── test_*.py              # 无桌面回归测试（unittest，210 项）
     ├── smoke_test.py          # 桌面冒烟测试（素材/动画状态机/提醒/番茄钟）
     ├── visual_regression.py   # 1x–2x + 三主题视觉回归（26 张基线，含动作热键设置）
     ├── ota_e2e.py             # 真实 exe 的 OTA 端到端（onefile 成功/回滚 + onedir）
-    ├── new_features_ui.py     # 新功能真实 Tk 回归（会话/日程/健康/待办/动作热键/主题/台词/诊断）
+    ├── new_features_ui.py     # 新功能真实 Tk 回归（会话/日程/健康/待办/动作热键/主题/台词/设置中心键盘/诊断）
+    ├── tray_smoke.py          # 真实 pystray 托盘回归（创建/重建/勾选同步/隐藏动作规则）
     └── *_test.py              # 其余 Windows/Tk 桌面测试（hotkey、dnd、换肤、frozen 等）
 ```
 
@@ -205,14 +212,17 @@ clippy-pet/
 
 ```bash
 python -m unittest discover -s tests -v
-python -m ruff check clippy_pet.py clippy_bubble.py clippy_ota.py clippy_win.py clippy_settings.py clippy_update_helper.py clippy_sound.py clippy_session.py clippy_reminders.py clippy_actions.py clippy_menu.py make_artifacts.py make_installer.py make_winget_manifest.py make_release.py
+python -m ruff check .
 python -m mypy
+python -m coverage run -m unittest discover -s tests
+python -m coverage report -m
 ```
 
 真实窗口/打包回归（需桌面会话，按顺序独立运行）：
 
 ```bash
 python -X utf8 tests\smoke_test.py
+python -X utf8 tests\tray_smoke.py         # 真实 pystray 托盘（创建/重建/勾选/隐藏动作规则）
 python -X utf8 tests\run_legacy_ui.py       # 13 个 Tk 回归脚本（含新功能探针）
 python -X utf8 tests\visual_regression.py   # 26 张 1x/1.25x/1.5x/2x + 主题基线
 python -X utf8 tests\ota_e2e.py             # 需先构建 dist/ClippyPet-vX.exe（及 onedir）
@@ -222,8 +232,8 @@ python -X utf8 tests\ota_e2e.py             # 需先构建 dist/ClippyPet-vX.exe
 
 ## 双包与更新说明
 
-- **双包**：`ClippyPet-v0.2.24-windows.zip` 为单文件 onefile 包（双击即用，支持版本化 exe OTA）；`ClippyPet-v0.2.24-windows-dir.zip` 为目录包（onedir，启动免解包、更快，支持就地 OTA）。**长期使用推荐目录包或安装程序**：onefile 每次启动都要解压约 24 MB 到临时目录，机械硬盘或低配机上首屏可能慢 2–4 秒；目录包解压一次即可，后续启动明显更快，皮肤下载也直接落在 exe 同目录。仅在你确实需要"单文件便携"时选 onefile。
-- **安装程序**：`ClippyPet-v0.2.24-setup.exe`（Inno Setup）安装同样内容到 `%LOCALAPPDATA%\Programs\ClippyPet`，每用户安装、可选开机自启；卸载时清理开始菜单/桌面快捷方式与自启项。本地静默安装/卸载、静默安装下的自启注册与清理均已实测。
+- **双包**：`ClippyPet-v0.2.25-windows.zip` 为单文件 onefile 包（双击即用，支持版本化 exe OTA）；`ClippyPet-v0.2.25-windows-dir.zip` 为目录包（onedir，启动免解包、更快，支持就地 OTA）。**长期使用推荐目录包或安装程序**：onefile 每次启动都要解压约 24 MB 到临时目录，机械硬盘或低配机上首屏可能慢 2–4 秒；目录包解压一次即可，后续启动明显更快，皮肤下载也直接落在 exe 同目录。仅在你确实需要"单文件便携"时选 onefile。
+- **安装程序**：`ClippyPet-v0.2.25-setup.exe`（Inno Setup）安装同样内容到 `%LOCALAPPDATA%\Programs\ClippyPet`，每用户安装、可选开机自启；卸载时清理开始菜单/桌面快捷方式与自启项。本地静默安装/卸载、静默安装下的自启注册与清理均已实测。
 - **双包均可自动更新**：onefile 下载并替换版本化 exe；onedir 下载 `-windows-dir.zip`、校验并就地替换 `_internal`，失败回滚旧版并写 `update_failed.txt`。升级成功后自动清理旧版本 exe / 暂存目录。
 - **更新镜像**：GitHub 不通时，在 `settings.json` 写镜像前缀，如 `"update_mirror": "https://ghproxy.net"`；更新检查在直连失败时回退到 `<mirror>/<api-url>`，下载与 `SHA256SUMS` 自动切镜像重试。
 - **社区翻译**：exe 同目录（或用户数据目录）放 `tr_zh.json` / `tr_en.json` 可覆盖内置字符串；放 `phrases_zh.json` / `phrases_en.json` 可覆盖台词列表（见 [docs/phrases.md](docs/phrases.md)）。

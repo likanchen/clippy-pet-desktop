@@ -10,16 +10,62 @@ ignore = []
 [tool.ruff.lint.per-file-ignores]
 "tests/*" = ["F821"]
 "make_release.py" = ["F821"]
+# 历史素材/辅助脚本与旧回归脚本中的存量告警：精确到文件+规则，避免 `ruff check .`
+# 因存量代码阻塞 CI；对应文件修复后可删除条目（测试目录本身仍会被检查）。
+"extract_clippy.py" = ["F401"]
+"upscale_frames.py" = ["F401"]
+"make_preview_images.py" = ["B905", "B007"]
+"tests/ota_e2e.py" = ["B904"]
 
 [tool.mypy]
 python_version = "3.11"
 check_untyped_defs = true
 ignore_missing_imports = true
 warn_unused_ignores = true
+# 说明：应用 Tk 模块（clippy_pet/menu/bubble/actions/reminders/tray 等）存量类型告警较多，
+# 暂未纳入本列表；后续补齐类型标注后再追加。
 files = [
     "clippy_settings.py",
     "clippy_ota.py",
     "clippy_sound.py",
     "clippy_update_helper.py",
     "clippy_session.py",
+    "clippy_win.py",
+    "make_artifacts.py",
+    "make_installer.py",
+    "make_winget_manifest.py",
+    "make_release.py",
+    "make_release_notes.py",
+    "bump_version.py",
 ]
+
+[tool.coverage.run]
+branch = true
+# 以仓库根目录为 source，所有 clippy_*.py 应用模块自动纳入（含后续新增模块）；
+# 一次性素材/构建/发布脚本与 tests 目录通过 omit 排除。
+source = ["."]
+relative_files = true
+omit = [
+    "tests/*",
+    "tools/*",
+    "build/*",
+    "dist/*",
+    "dist-dir/*",
+    "packaging/*",
+    "venv/*",
+    ".venv/*",
+    "spec",
+    "*.spec",
+    "extract_*.py",
+    "upscale_frames.py",
+    "make_*.py",
+    "bump_version.py",
+    "launch.py",
+]
+
+[tool.coverage.report]
+# 安全阈值：本地实测应用模块分支覆盖率约 50%（Python 3.11），留出余量设为 40%；
+# 覆盖 3.13 矩阵与后续代码变动；覆盖率提升后可逐步上调。
+fail_under = 40
+show_missing = true
+precision = 1

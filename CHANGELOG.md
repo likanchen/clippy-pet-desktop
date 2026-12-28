@@ -2,6 +2,33 @@
 
 Clippy 桌面宠物（likanchen/clippy-pet-desktop）发布记录。
 
+## [v0.2.25] — 2026-12-28（托盘交互/菜单模型重构、可访问性与质量/发布门禁）
+
+### 托盘与菜单
+- **共享声明式菜单模型**：`clippy_menu` 改为先构建 `MenuNode` 菜单树，再由同一棵树渲染 Tk 右键菜单与 pystray 托盘菜单；每个节点带 `needs_visible` 标记与稳定 key，不再依赖遍历 Tk 菜单或 `menu.invoke` 索引。
+- **托盘交互**：左键点击托盘图标默认切换显示/隐藏（菜单首项随状态显示「隐藏 Clippy」/「显示 Clippy」并带 default 高亮）；右键菜单顶部保留勾选式「点击穿透模式（快捷）」（与「窗口 → 点击穿透模式」区分），其后完整包含右键菜单（提醒 / 暂停提醒 / 定时日程 / 健康模式 / 待办清单 / 番茄钟 / 外观 / 窗口 / 设置 / 打招呼 / 提醒历史 / 重载台词包 / 关于 / 语言 / 退出）。
+- **隐藏状态动作规则**：纯状态开关（置顶、点击穿透、免打扰、开机自启、快捷键动画、动作热键开关、提示音/音量/选择、自动更新/间隔、暂停提醒、安静时段、喝水/锻炼/护眼、健康模式开关、日程开关/删除、待办完成/重开/清理、番茄钟开始/停止、语言、退出等）在托盘隐藏时保持隐藏直接执行；需要界面/动画的动作（设置、打招呼、提醒历史、关于、重载台词包、各设置对话框、换肤/缩放/主题/表演动作、检查更新/镜像/动作热键配置与目标、添加日程/待办、查看待办等）会先显示宠物再执行；退出不显示宠物。
+- **菜单刷新防抖**：托盘菜单按状态签名（菜单结构版本 + 勾选/穿透/隐藏/外观等状态）比较，签名未变时跳过重建；后台保存提醒历史等不相关操作不再重建托盘菜单，降低打断正在打开的菜单的风险。
+- **拆分模块**：托盘图标/角标、菜单刷新、显隐/穿透与动作泵拆到 `clippy_tray.py`（`TrayMixin`）；设置中心与二级入口分发拆到 `clippy_ui_settings.py`（`SettingsHubMixin`）；主程序仅保留生命周期、动画与业务入口。
+
+### 设置中心、键盘与可观测性
+- **设置中心新增入口**：新增健康模式 / 护眼分区（一键开关 + 护眼开关），窗口分区新增「动作热键设置」；仍保留喝水/锻炼/稍后提醒/安静时段/番茄钟/快捷键/镜像/检查更新/重置位置/导出诊断。
+- **键盘操作**：设置中心气泡菜单支持 `Tab` / `↑` `↓` 选择（高亮框）、`Enter` / `空格` 执行、`Esc` 关闭；消息气泡（SpeechBubble）支持同样键盘选择/执行与 `Esc` 关闭（不主动抢焦点）；输入框/快捷键/设置对话框原有 Enter/Esc 保留。屏幕阅读器与高对比度仍受 Tk 自绘气泡限制，后续继续改进。
+- **性能可观测**：`pet_diag.log` 新增启动/重建耗时：`MENU-BUILD`、`FIRST-FRAME`、`TRAY started`、`MAINLOOP-START startup_ms`、`WINDOW-CREATED ms`、`TRAY-MENU ms/items`；用于评估 onefile 冷启动与托盘/菜单构建开销，未做无数据支撑的激进优化。
+
+### CI、质量门禁与发布自动化
+- **合并依赖更新**：合并 Dependabot PR #4（PyInstaller 6.22.3、mypy 2.5.0）。
+- **可复用测试工作流**：新增 `test-suite.yml`（`workflow_call`），CI 与 Release 共用；测试矩阵 **Python 3.11 + 3.13**；CI 最小权限（`contents: read`）与 concurrency；构建仍固定 Python 3.11。
+- **更严格静态检查**：`ruff check .` 覆盖 tests 与全部脚本（存量告警精确到文件配置）；mypy 从 5 个纯模块扩到 12 个（加入 `clippy_win`、`make_*`、`make_release_notes`、`bump_version`）。
+- **覆盖率**：CI 单测以 branch coverage 运行，`coverage.xml` 上传 artifact，报告逐文件缺失；覆盖应用模块（排除 tests/构建/发布/素材脚本），当前基线阈值 `fail_under = 40`（本地实测 **50.1%**，后续逐步上调）。
+- **真实托盘回归入 CI**：新增 `tests/tray_smoke.py`：真实 pystray 创建、菜单镜像、点击穿透重建、签名未变跳过重建、置顶勾选同步、隐藏动作规则；与 `new_features_ui.py` 的菜单/键盘探针互补。
+- **发布自动化**：Release notes 由 `make_release_notes.py` 从 `CHANGELOG.md` 提取并用于 `gh release create/edit`；winget 三份清单在发布流程中生成/校验后由 bot 自动提交到 main（含 rebase 重试，替代手工 pin hash commit）；新增 `bump_version.py` 统一更新 `APP_VERSION`、spec 重命名、README/测试/iss 版本引用（`make_release.py` 复用）；GitHub Actions 固定到 commit SHA（带版本注释）；构建来源证明使用 `actions/attest-build-provenance`（best-effort，不阻塞发布）。
+
+### 验证
+- 无桌面单测 **210 项**全过；`ruff check .`、mypy（12 模块）、branch coverage（阈值 40%）通过。
+- 真实 Tk：smoke、13 个旧回归脚本（含 `TRAY MENU OK`、`SPEECH BUBBLE KEYBOARD OK`、`SETTINGS HUB KEYBOARD OK`）、26 张视觉基线通过。
+- 真实 pystray：`tests/tray_smoke.py`（`TRAY SMOKE OK`）通过；打包、安装器、OTA E2E、winget 校验与发布流水线通过（Python 3.11/3.13 CI 与 3.11 构建）。
+
 ## [v0.2.24] — 2026-12-24（托盘菜单包含完整右键菜单）
 
 ### 改进

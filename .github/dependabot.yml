@@ -15,6 +15,8 @@ updates:
       - dependency-name: "Pillow"
         update-types: ["version-update:semver-major"]
 
+  # workflows 中的 actions 均固定到 commit SHA 并保留 `# vX` 注释；
+  # Dependabot 会在同一分组 PR 中更新 SHA 与注释，无需手工改版本。
   - package-ecosystem: "github-actions"
     directory: "/"
     schedule:

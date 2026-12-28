@@ -1,5 +1,5 @@
 # -*- coding: utf-8 -*-
-"""v0.2.24 新功能真实 Tk 回归（隔离 LOCALAPPDATA）：
+"""v0.2.25 新功能真实 Tk 回归（隔离 LOCALAPPDATA）：
 会话锁屏监听、健康模式/护眼、日程、待办、主题、台词包、动作热键、诊断导出。
 由 tests/run_legacy_ui.py 以独立进程运行。"""
 import ctypes
@@ -140,19 +140,34 @@ def _tray_find(items, label):
     return None
 
 
-def _entry_index(menu, label):
-    end = menu.index("end") or 0
-    for i in range(end + 1):
-        if menu.type(i) != "separator" and \
-                str(menu.entrycget(i, "label")) == label:
-            return i
-    raise AssertionError((label, _menu_labels(menu)))
+def _find_node(nodes, key):
+    for n in nodes:
+        if n.key == key:
+            return n
+        if n.children:
+            hit = _find_node(n.children, key)
+            if hit is not None:
+                return hit
+    return None
+
+
+def _find_prefix(nodes, prefix):
+    for n in nodes:
+        if n.key.startswith(prefix):
+            return n
+        if n.children:
+            hit = _find_prefix(n.children, prefix)
+            if hit is not None:
+                return hit
+    return None
 
 
 posted = []
 tray_items = list(cm.build_tray_menu(pet, posted.append))
-assert tray_items[0].text == pet.tr("tray_toggle"), tray_items[0].text
-assert tray_items[1].text == pet.tr("menu_clickthrough"), tray_items[1].text
+assert tray_items[0].text == pet.tr("tray_hide"), tray_items[0].text
+assert tray_items[0].default is True
+assert tray_items[1].text == pet.tr("tray_clickthrough_quick"), tray_items[1].text
+assert tray_items[1].default is False
 assert tray_items[2] is pystray.Menu.SEPARATOR
 assert _tray_menu_tree(tray_items[3:]) == _tk_menu_tree(pet.menu), \
     "tray menu must mirror the full right-click menu"
@@ -164,6 +179,27 @@ assert list(cm.build_tray_menu(pet, posted.append))[1].checked is False
 pet._clickthrough_on = True
 assert list(cm.build_tray_menu(pet, posted.append))[1].checked is True
 pet._clickthrough_on = False
+# 显示/隐藏快捷项文案随隐藏状态变化
+pet._tray_hidden = True
+assert list(cm.build_tray_menu(pet, posted.append))[0].text == pet.tr("tray_show")
+pet._tray_hidden = False
+assert list(cm.build_tray_menu(pet, posted.append))[0].text == pet.tr("tray_hide")
+# 纯状态开关在托盘隐藏时可直接执行（不强制显示宠物），UI 动作需要显示
+spec = pet._menu_spec
+for key in ("menu_pin", "menu_clickthrough", "pause_30", "menu_water",
+            "menu_eye", "menu_quiet_on", "menu_auto_update", "menu_exit"):
+    node = _find_node(spec, key)
+    assert node is not None and node.needs_visible is False, (key, node)
+for key in ("menu_settings", "menu_greet", "menu_history", "menu_about",
+            "menu_water_settings", "menu_check_update",
+            "menu_action_hotkey_cfg", "todo_add", "schedule_add_daily"):
+    node = _find_node(spec, key)
+    assert node is not None and node.needs_visible is True, (key, node)
+assert _find_prefix(spec, "skin:").needs_visible is True
+assert _find_prefix(spec, "perform:").needs_visible is True
+assert _find_prefix(spec, "sound:").needs_visible is False
+assert _find_prefix(spec, "volume:").needs_visible is False
+assert _find_prefix(spec, "interval:").needs_visible is False
 # 普通勾选项（如置顶）的勾选来自 Tk 变量
 old_pin = pet.pin_on
 pet.pin_var.set(not old_pin)
@@ -179,7 +215,7 @@ assert posted == ["toggle", "toggle_clickthrough"], posted
 # 托盘快捷开关切换穿透（主线程泵执行，patch 掉 Win32 调用）
 posted.clear()
 old_click = pet._clickthrough_on
-with patch.object(cp, "set_clickthrough", return_value=True), \
+with patch.object(cp._tray_mod, "set_clickthrough", return_value=True), \
         patch.object(pet, "say"), patch.object(pet, "_tray", object()), \
         patch.object(pet, "_refresh_tray_menu"):
     pet._tray_q.put("toggle_clickthrough")
@@ -190,17 +226,16 @@ with patch.object(cp, "set_clickthrough", return_value=True), \
     pet._tray_pump()
     assert pet._clickthrough_on is False
 assert pet._clickthrough_on == old_click
-# 托盘完整菜单条目经主线程调用 Tk menu.invoke，与右键菜单共用同一命令
-win_menu = pet.root.nametowidget(
-    root_menu.entrycget(root_labels.index(pet.tr("menu_window")), "menu"))
-pin_idx = _entry_index(win_menu, pet.tr("menu_pin"))
+# 托盘完整菜单节点经主线程执行：与右键菜单同一动作/变量语义
+pin_node = _find_node(spec, "menu_pin")
+assert pin_node is not None
 posted.clear()
 with patch.object(pet, "_refresh_tray_menu"):
-    pet._tray_q.put(("menu", win_menu, pin_idx))
+    pet._tray_q.put(("menu", pin_node))
     pet._tray_pump()
     pump(0.05)
     assert pet.pin_on is (not old_pin), (pet.pin_on, old_pin)
-    pet._tray_q.put(("menu", win_menu, pin_idx))
+    pet._tray_q.put(("menu", pin_node))
     pet._tray_pump()
     pump(0.05)
     assert pet.pin_on is old_pin, (pet.pin_on, old_pin)
@@ -354,6 +389,37 @@ assert dlg.winfo_exists()
 dlg.destroy()
 pump(0.05)
 print("PROMPT BUBBLE OK")
+
+# 7a) 气泡按钮/关闭的键盘操作（Tab/↑↓ 选择、Enter/空格执行、Esc 关闭）
+speech_calls = []
+speech = cp.SpeechBubble(
+    pet.root, "键盘测试", [("确定", "ok")],
+    lambda k: speech_calls.append(k), None, auto_hide_ms=None,
+    anchor=(200, 200))
+pump(0.08)
+assert speech.bind("<Escape>") and speech.bind("<Return>")
+speech._kb_move(1)
+assert speech._kb_sel == 0, speech._kb_sel
+speech._kb_activate()
+pump(0.08)
+assert speech_calls == ["ok"], speech_calls
+assert not speech.winfo_exists()
+print("SPEECH BUBBLE KEYBOARD OK")
+
+# 7b) 设置中心键盘操作（Tab/↑↓ 选择、Enter 执行、Esc 关闭）与新增入口
+pet._settings_hub()
+pump(0.15)
+hub = pet.bubble
+assert type(hub).__name__ == "BubbleMenu", type(hub)
+assert hub._kb_targets and hub._kb_targets[-1][1] is None, hub._kb_targets
+assert hub.bind("<Escape>") and hub.bind("<Return>"), "keyboard bindings missing"
+hub._kb_move(1)
+assert hub._kb_sel == 0 and hub._kb_box is not None, (hub._kb_sel, hub._kb_box)
+hub._kb_sel = len(hub._kb_targets) - 1   # 关闭项
+hub._kb_activate()
+pump(0.1)
+assert pet.bubble is None, pet.bubble
+print("SETTINGS HUB KEYBOARD OK")
 
 # 8) 诊断导出
 diag = os.path.join(cp.USER_DATA_DIR, "e2e-diag.zip")

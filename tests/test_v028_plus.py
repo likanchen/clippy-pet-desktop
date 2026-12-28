@@ -786,12 +786,15 @@ class BubbleMenuTests(unittest.TestCase):
             def hide(self):
                 pass
 
-        with patch.object(cp, "BubbleMenu", FakeMenu):
+        with patch("clippy_ui_settings.BubbleMenu", FakeMenu):
             cp.ClippyPet._settings_hub(x)
         self.assertIsInstance(x.bubble, FakeMenu)
         keys = [k for _hdr, items in x.bubble.sections for _lbl, k in items]
         self.assertIn("water", keys)
         self.assertIn("hotkeys", keys)
+        self.assertIn("action_hotkeys", keys)
+        self.assertIn("health_mode", keys)
+        self.assertIn("eye_toggle", keys)
         self.assertIn("mirror", keys)
         self.assertIn("diag", keys)      # 导出诊断包收进设置菜单
         self.assertEqual(x._bubble_prio, 30)
@@ -801,6 +804,12 @@ class BubbleMenuTests(unittest.TestCase):
         x._export_diagnostics = Mock()
         cp.ClippyPet._on_settings_menu(x, "diag")
         x._export_diagnostics.assert_called_once()
+        x._toggle_health_mode = Mock()
+        cp.ClippyPet._on_settings_menu(x, "health_mode")
+        x._toggle_health_mode.assert_called_once()
+        x._action_hotkey_settings = Mock()
+        cp.ClippyPet._on_settings_menu(x, "action_hotkeys")
+        x._action_hotkey_settings.assert_called_once_with(from_menu=True)
 
     def test_entry_dialog_uses_bubble_input(self):
         x = pet()
@@ -904,15 +913,16 @@ class ClickThroughTests(unittest.TestCase):
         x._tray_pump()
         x._set_clickthrough.assert_called_once_with(True)
 
-    def test_tray_menu_action_invokes_tk_entry_and_refreshes(self):
+    def test_tray_menu_action_invokes_node_and_refreshes(self):
         x = pet()
         x._quitting = False
         x._tray_q = __import__("queue").Queue()
-        menu = Mock()
+        node = types.SimpleNamespace(kind="command", key="menu_pin",
+                                     needs_visible=False, action=Mock())
         x._refresh_tray_menu = Mock()
-        x._tray_q.put(("menu", menu, 7))
+        x._tray_q.put(("menu", node))
         x._tray_pump()
-        menu.invoke.assert_called_once_with(7)
+        node.action.assert_called_once_with()
         x._refresh_tray_menu.assert_called_once_with()
 
     def test_tray_menu_action_shows_hidden_pet_unless_exit(self):
@@ -922,19 +932,45 @@ class ClickThroughTests(unittest.TestCase):
         x._tray_hidden = True
         x._tray_toggle_pet = Mock()
         x._refresh_tray_menu = Mock()
-        menu = Mock()
-        menu.entrycget.return_value = x.tr("menu_pin")
-        x._tray_q.put(("menu", menu, 4))
+
+        def node(key, needs_visible):
+            return types.SimpleNamespace(kind="command", key=key,
+                                         needs_visible=needs_visible,
+                                         action=Mock())
+
+        show = node("menu_pin", True)
+        x._tray_q.put(("menu", show))
         x._tray_pump()
         x._tray_toggle_pet.assert_called_once_with()
-        menu.invoke.assert_called_once_with(4)
+        show.action.assert_called_once_with()
         x._tray_toggle_pet.reset_mock()
-        menu.invoke.reset_mock()
-        menu.entrycget.return_value = x.tr("menu_exit")
-        x._tray_q.put(("menu", menu, 9))
+        # 纯状态开关（needs_visible=False）保持隐藏
+        state_only = node("menu_pin", False)
+        x._tray_q.put(("menu", state_only))
         x._tray_pump()
         x._tray_toggle_pet.assert_not_called()
-        menu.invoke.assert_called_once_with(9)
+        state_only.action.assert_called_once_with()
+        # 退出不显示宠物（即使 needs_visible 被标为 True）
+        exit_node = node("menu_exit", True)
+        x._tray_q.put(("menu", exit_node))
+        x._tray_pump()
+        x._tray_toggle_pet.assert_not_called()
+        exit_node.action.assert_called_once_with()
+
+    def test_invoke_node_check_and_radio_semantics(self):
+        act = Mock()
+        cvar = types.SimpleNamespace(get=Mock(return_value=False), set=Mock())
+        check = cp._menu.MenuNode("check", "k", "L", action=act, var=cvar)
+        cp._menu.invoke_node(check)
+        cvar.set.assert_called_once_with(True)
+        act.assert_called_once_with()
+        act.reset_mock()
+        rvar = types.SimpleNamespace(get=Mock(return_value="a"), set=Mock())
+        radio = cp._menu.MenuNode("radio", "r", "R", action=act, var=rvar,
+                                  value="b")
+        cp._menu.invoke_node(radio)
+        rvar.set.assert_called_once_with("b")
+        act.assert_called_once_with()
 
     def test_refresh_tray_menu_syncs_and_updates(self):
         x = pet()
@@ -946,9 +982,17 @@ class ClickThroughTests(unittest.TestCase):
         with patch.object(cp._menu, "build_tray_menu",
                           return_value=sentinel) as build:
             cp.ClippyPet._refresh_tray_menu(x)
+            cp.ClippyPet._refresh_tray_menu(x)   # 签名未变：跳过重建
         x._sync_menu_vars.assert_called_once_with()
         self.assertIs(x._tray.menu, sentinel)
         self.assertIs(build.call_args[0][0], x)
+        self.assertEqual(build.call_count, 1)
+        x._clickthrough_on = True
+        with patch.object(cp._menu, "build_tray_menu",
+                          return_value=sentinel) as build:
+            cp.ClippyPet._refresh_tray_menu(x)
+        self.assertEqual(build.call_count, 1)
+        x._sync_menu_vars.assert_called_with()
         x._tray = None
         cp.ClippyPet._refresh_tray_menu(x)   # 无托盘时不报错
 
@@ -958,13 +1002,13 @@ class ClickThroughTests(unittest.TestCase):
         x.clickthrough_var = Mock()
         x.root = types.SimpleNamespace(wm_frame=lambda: "0x12345")
         x.say = Mock()
-        with patch.object(cp, "set_clickthrough", return_value=True):
+        with patch.object(cp._tray_mod, "set_clickthrough", return_value=True):
             cp.ClippyPet._set_clickthrough(x, True)
         self.assertTrue(x._clickthrough_on)
         x.clickthrough_var.set.assert_called_once_with(True)
         self.assertEqual(x.say.call_args[0][0], "clickthrough_hint")
         x.say.reset_mock()
-        with patch.object(cp, "set_clickthrough", return_value=True):
+        with patch.object(cp._tray_mod, "set_clickthrough", return_value=True):
             cp.ClippyPet._set_clickthrough(x, False)
         self.assertFalse(x._clickthrough_on)
         self.assertEqual(x.say.call_args[0][0], "clickthrough_off_msg")
@@ -976,7 +1020,7 @@ class ClickThroughTests(unittest.TestCase):
         x.clickthrough_var = Mock()
         x.root = types.SimpleNamespace(wm_frame=lambda: "0x12345")
         x.say = Mock()
-        with patch.object(cp, "set_clickthrough", return_value=False):
+        with patch.object(cp._tray_mod, "set_clickthrough", return_value=False):
             cp.ClippyPet._set_clickthrough(x, False)
         self.assertTrue(x._clickthrough_on)
         x.clickthrough_var.set.assert_called_once_with(True)

@@ -34,6 +34,10 @@ import clippy_update_helper as _update_helper
 import clippy_sound as _sound
 import clippy_session as _session
 import clippy_menu as _menu
+import clippy_tray as _tray_mod
+from clippy_tray import TrayMixin
+from clippy_tray import _tray_icon_image, _tray_icon_with_badge  # noqa: F401
+from clippy_ui_settings import SettingsHubMixin
 from clippy_reminders import (ReminderMixin, _in_quiet_range,
                              _quiet_seconds_left, next_schedule_occurrence)
 from clippy_actions import (ActionHotkeyMixin, ACTION_HOTKEY_ACTIONS,
@@ -48,7 +52,7 @@ from clippy_ota import (_parse_version, _is_newer, _short_err, _fetch_release_la
 
 from clippy_win import (_set_dpi_awareness, _virtual_screen,
                         _clean_child_env, _mei_pid_candidates,
-                        set_clickthrough, _get_window_dpi)
+                        _get_window_dpi)
 import clippy_bubble as _bubble
 from clippy_bubble import (
     SpeechBubble, TAIL_LEN, MAGENTA, _ScaledDraw, _tl, _punch_transparent,
@@ -164,7 +168,7 @@ DEFAULT_SETTINGS_FILE = os.path.join(USER_DATA_DIR, "settings.json")
 LEGACY_SETTINGS_FILE = DEFAULT_SETTINGS_FILE
 
 # ---------------- OTA 更新（GitHub Releases） ----------------
-APP_VERSION = "0.2.24"
+APP_VERSION = "0.2.25"
 clippy_ota.USER_AGENT = "ClippyPet/%s" % APP_VERSION
 GITHUB_REPO = "likanchen/clippy-pet-desktop"
 GITHUB_API_LATEST = "https://api.github.com/repos/%s/releases/latest" % GITHUB_REPO
@@ -244,6 +248,9 @@ def _load_settings():
 
 
 # ---------------- 平台工具：诊断 / 单实例 / DPI / 多屏 / 翻译覆盖 ----------------
+_PROCESS_T0 = time.perf_counter()
+
+
 def _diag_paths():
     """诊断日志落点：用户数据目录（frozen 可见）+ exe/脚本目录（源码直观）。"""
     paths = [DIAG_LOG]
@@ -283,6 +290,10 @@ def _diag(msg):
                 f.write(line)
         except Exception:
             pass
+
+
+_tray_mod.configure(data_dir=DATA_DIR, diag=_diag,
+                    process_t0=_PROCESS_T0)
 
 
 def _diag_redacted_settings():
@@ -820,35 +831,6 @@ def _install_skin_zip(zip_path, sid, expected=None, require_expected=False):
     return real
 
 
-def _tray_icon_image(size=64):
-    """托盘图标：裁掉 clippy.ico 四周的透明留白再放大，让角色占满图标，
-    系统托盘里明显更大更清晰；返回 RGBA PIL Image。"""
-    from PIL import Image as _Image
-    im = None
-    try:
-        with _Image.open(os.path.join(DATA_DIR, "clippy.ico")) as ico:
-            try:
-                im = ico.ico.getimage((64, 64)).convert("RGBA")
-            except Exception:
-                im = ico.convert("RGBA").resize((64, 64), _Image.LANCZOS)
-    except Exception:
-        pass
-    if im is None:
-        return _Image.new("RGBA", (size, size), (37, 116, 214, 255))
-    bbox = im.getchannel("A").getbbox()
-    if bbox:
-        pad = 1
-        bbox = (max(0, bbox[0] - pad), max(0, bbox[1] - pad),
-                min(im.width, bbox[2] + pad), min(im.height, bbox[3] + pad))
-        im = im.crop(bbox)
-    # 居中补成正方形，避免拉伸变形
-    side = max(im.size)
-    square = _Image.new("RGBA", (side, side), (0, 0, 0, 0))
-    square.alpha_composite(im, ((side - im.width) // 2,
-                                (side - im.height) // 2))
-    return square.resize((size, size), _Image.LANCZOS)
-
-
 def _remove_green_fringe(im):
     """去掉绿幕素材（rover）残留的绿色像素：这类帧的透明像素 RGB 是
     (0,224,0)，部分边缘像素被误标为不透明且带淡绿（如 (192,220,192)），
@@ -892,19 +874,6 @@ def _is_green_screen(im):
         return green > 0 and green > other
     except Exception:
         return False
-
-
-def _tray_icon_with_badge(image, show=True):
-    """在托盘图标右下角叠加红色角标（OTA 更新可用）。"""
-    if not show:
-        return image
-    im = image.convert("RGBA").copy()
-    d = ImageDraw.Draw(im)
-    w, h = im.size
-    r = max(6, w // 5)
-    d.ellipse([w - 2 * r - 1, h - 2 * r - 1, w - 1, h - 1],
-              fill=(220, 32, 48, 255), outline=(255, 255, 255, 255), width=2)
-    return im
 
 
 def _placeholder_skin_thumb(size=(44, 33)):
@@ -1310,6 +1279,9 @@ TR = {
         "hotkey_need_mod": "快捷键至少需要 Ctrl / Shift / Alt 之一",
         "hotkey_conflict": "该组合键已被「{n}」使用",
         "tray_toggle": "显示/隐藏 Clippy",
+        "tray_show": "显示 Clippy",
+        "tray_hide": "隐藏 Clippy",
+        "tray_clickthrough_quick": "点击穿透模式（快捷）",
         "clickthrough_on_msg": "已开启点击穿透",
         "clickthrough_hint": "已开启点击穿透。\n宠物不再接收点击，可在托盘菜单的「点击穿透模式」关闭。",
         "clickthrough_off_msg": "已关闭点击穿透",
@@ -1640,6 +1612,9 @@ TR = {
         "hotkey_need_mod": "A hotkey needs at least one of Ctrl / Shift / Alt",
         "hotkey_conflict": "Already used by {n}",
         "tray_toggle": "Show/hide Clippy",
+        "tray_show": "Show Clippy",
+        "tray_hide": "Hide Clippy",
+        "tray_clickthrough_quick": "Click-through mode (quick)",
         "clickthrough_on_msg": "Click-through enabled",
         "clickthrough_hint": "Click-through enabled.\nThe pet no longer receives clicks; disable it from the tray menu's \"Click-through mode\".",
         "clickthrough_off_msg": "Click-through disabled",
@@ -1769,7 +1744,8 @@ def _set_autostart(on):
                 pass
 
 
-class ClippyPet(ActionHotkeyMixin, ReminderMixin):
+class ClippyPet(TrayMixin, SettingsHubMixin, ActionHotkeyMixin,
+               ReminderMixin):
     def __init__(self):
         self.root = tk.Tk()
         self.root.title("Clippy Pet")
@@ -1913,6 +1889,8 @@ class ClippyPet(ActionHotkeyMixin, ReminderMixin):
         self._tray_hidden = False      # 托盘隐藏了宠物
         self._tray_badge = False       # 托盘更新角标
         self._tray_title = None
+        self._tray_menu_sig = None     # 托盘菜单最近一次构建的状态签名
+        self._menu_rev = 0             # 菜单结构版本（每次重建 +1）
         self._tick_job = None          # 主循环 after 句柄
         self._tick_times = {}          # 各子任务上次执行时间
         self._session_q = queue.Queue()  # 锁屏/休眠/恢复事件
@@ -1963,6 +1941,7 @@ class ClippyPet(ActionHotkeyMixin, ReminderMixin):
         self._after_anim = None
         self._thumb_cache = {}     # 换肤菜单缩略图缓存（只生成一次）
         self._last_drawn = None    # 最近绘制到 Canvas 的帧 key（防重复重绘）
+        self._first_frame_logged = False
         self._cur_img = None       # 当前显示帧的引用（一次性动画不缓存也要保活）
 
         # 番茄钟
@@ -3095,6 +3074,10 @@ class ClippyPet(ActionHotkeyMixin, ReminderMixin):
                 self.canvas.itemconfig(self._img_item,
                                        image=self._blank_img)
             self._last_drawn = key
+            if not getattr(self, "_first_frame_logged", True):
+                self._first_frame_logged = True
+                _diag("FIRST-FRAME ms=%.1f" % (
+                    (time.perf_counter() - _PROCESS_T0) * 1000))
         self._after_anim = self.root.after(delay, self._step)
         if changed and at_last:
             if self._loop and self._on_done is None:
@@ -3449,7 +3432,11 @@ class ClippyPet(ActionHotkeyMixin, ReminderMixin):
                 if self.act.get(sem)]
 
     def _build_menu(self):
+        t0 = time.perf_counter()
         _menu.build_menu(self)
+        _diag("MENU-BUILD ms=%.1f items=%d" % (
+            (time.perf_counter() - t0) * 1000,
+            _menu.count_items(getattr(self, "_menu_spec", []) or [])))
         refresh = getattr(self, "_refresh_tray_menu", None)
         if callable(refresh):
             refresh()
@@ -3839,6 +3826,9 @@ class ClippyPet(ActionHotkeyMixin, ReminderMixin):
     def _on_wake(self):
         _diag("WAKE signal received")
         self._tray_hidden = False
+        refresh = getattr(self, "_refresh_tray_menu", None)
+        if callable(refresh):
+            refresh()
         if self._dnd_active:
             return                    # 全屏免打扰中不抢焦点，退出全屏后再显示
         try:
@@ -3921,193 +3911,6 @@ class ClippyPet(ActionHotkeyMixin, ReminderMixin):
                 pass
         self._resume_after_unhide()
 
-    # ---------- 托盘图标（pystray，可选） / 设置中心 ----------
-    def _tray_init(self):
-        if sys.platform != "win32":
-            return
-        try:
-            import pystray
-            from PIL import Image
-        except Exception:
-            logger.exception("tray unavailable")
-            return
-        try:
-            image = _tray_icon_image(64)
-        except Exception:
-            logger.exception("tray icon image failed")
-            image = Image.new("RGBA", (64, 64), (37, 116, 214, 255))
-
-        def post(action):
-            self._tray_q.put(action)
-
-        self._sync_menu_vars()
-        menu = _menu.build_tray_menu(self, post, pystray=pystray)
-        try:
-            self._tray = pystray.Icon("ClippyPet", image, "Clippy Pet", menu)
-            # 用 daemon 线程跑 pystray 的消息循环：run_detached() 内部线程不是
-            # daemon，测试/异常在 quit 前中断时会令整个进程无法退出（CI 曾挂住）。
-            self._tray._start_setup(None)
-            threading.Thread(target=self._tray._run, daemon=True).start()
-            _diag("TRAY started")
-            self._update_tray_status()
-        except Exception:
-            logger.exception("tray start failed")
-            self._tray = None
-
-    def _refresh_tray_menu(self):
-        """刷新托盘菜单：结构与勾选状态跟随当前 Tk 右键菜单。"""
-        tray = getattr(self, "_tray", None)
-        if tray is None or getattr(self, "_quitting", False):
-            return
-        if not hasattr(tray, "update_menu"):
-            return
-        try:
-            sync = getattr(self, "_sync_menu_vars", None)
-            if callable(sync):
-                sync()
-            # 重建纯数据菜单快照（不在托盘线程访问 Tk）；setter 内部会 update_menu
-            tray.menu = _menu.build_tray_menu(self, self._tray_q.put)
-        except Exception:
-            logger.exception("tray menu refresh failed")
-
-    def _set_tray_badge(self, show):
-        """切换托盘图标的「更新可用」红点角标。"""
-        self._tray_badge = bool(show)
-        tray = getattr(self, "_tray", None)
-        if tray is None:
-            return
-        try:
-            base = _tray_icon_image(64)
-            tray.icon = _tray_icon_with_badge(base, self._tray_badge)
-        except Exception:
-            logger.exception("tray badge update failed")
-
-    def _tray_status_text(self):
-        """托盘图标悬停提示：反映免打扰 / 暂停提醒 / 穿透 / 隐藏状态。"""
-        if getattr(self, "_dnd_active", False):
-            return self.tr("tray_status_dnd")
-        until = getattr(self, "_reminders_paused_until", 0.0) or 0.0
-        if until > time.time():
-            return self.tr("tray_status_paused")
-        if getattr(self, "_clickthrough_on", False):
-            return self.tr("tray_status_clickthrough")
-        if getattr(self, "_tray_hidden", False):
-            return self.tr("tray_status_hidden")
-        return "Clippy Pet"
-
-    def _update_tray_status(self):
-        tray = getattr(self, "_tray", None)
-        if tray is None:
-            return
-        title = self._tray_status_text()
-        if title == getattr(self, "_tray_title", None):
-            return
-        self._tray_title = title
-        try:
-            tray.title = title
-        except Exception:
-            pass
-
-    def _toggle_clickthrough(self):
-        """切换点击穿透：开启后鼠标事件直接传给下层窗口，宠物不再可拖动。"""
-        self._set_clickthrough(self.clickthrough_var.get())
-
-    def _set_clickthrough(self, on):
-        """统一的穿透开关（右键菜单与托盘共用）。"""
-        desired = bool(on)
-        # 托盘是关闭穿透的唯一兜底入口；托盘不可用时拒绝开启，避免卡死
-        if desired and getattr(self, "_tray", "missing") is None:
-            if hasattr(self, "clickthrough_var"):
-                self.clickthrough_var.set(self._clickthrough_on)
-            self.say(self.tr("clickthrough_no_tray"), auto_hide_ms=6000)
-            return
-        try:
-            hwnd = int(self.root.wm_frame(), 0)
-        except Exception:
-            hwnd = 0
-        ok = set_clickthrough(hwnd, desired) if hwnd else False
-        if not ok:
-            # 切换失败：保留原状态，把勾选状态同步回真实值并提示
-            if hasattr(self, "clickthrough_var"):
-                self.clickthrough_var.set(self._clickthrough_on)
-            self.say(self.tr("clickthrough_fail"), auto_hide_ms=4000)
-            return
-        self._clickthrough_on = desired
-        if hasattr(self, "clickthrough_var"):
-            self.clickthrough_var.set(desired)
-        refresh = getattr(self, "_refresh_tray_menu", None)
-        if callable(refresh):
-            refresh()
-        if desired:
-            # 开启后宠物不再接收点击，明确告知用户可在托盘关闭
-            self.say(self.tr("clickthrough_hint"), auto_hide_ms=6000)
-        else:
-            self.say(self.tr("clickthrough_off_msg"), auto_hide_ms=3000)
-
-    def _tray_pump(self):
-        if self._quitting:
-            return
-        handled = False
-        try:
-            while True:
-                action = self._tray_q.get_nowait()
-                handled = True
-                if action == "toggle":
-                    self._tray_toggle_pet()
-                elif action == "toggle_clickthrough":
-                    self._set_clickthrough(
-                        not getattr(self, "_clickthrough_on", False))
-                elif action == "quit":
-                    self.quit()
-                elif (isinstance(action, tuple) and len(action) == 3
-                      and action[0] == "menu"):
-                    if getattr(self, "_tray_hidden", False):
-                        # 完整菜单沿用右键语义：先显示宠物再执行（退出除外）
-                        try:
-                            label = str(action[1].entrycget(
-                                action[2], "label"))
-                        except Exception:
-                            label = ""
-                        if label != self.tr("menu_exit"):
-                            self._tray_toggle_pet()
-                    try:
-                        action[1].invoke(action[2])
-                    except tk.TclError:
-                        logger.exception("tray menu action failed")
-                elif callable(action):
-                    action()
-        except queue.Empty:
-            pass
-        except Exception:
-            logger.exception("tray pump failed")
-        if handled and not getattr(self, "_quitting", False):
-            refresh = getattr(self, "_refresh_tray_menu", None)
-            if callable(refresh):
-                refresh()
-
-    def _tray_toggle_pet(self):
-        try:
-            if getattr(self, "_tray_hidden", False):
-                self._tray_hidden = False
-                if not getattr(self, "_dnd_active", False):
-                    self.root.deiconify()
-                    if self.pin_on:
-                        self.root.wm_attributes("-topmost", True)
-                    self.root.after(150, self._drain_bubbles)
-                    self.root.after(200, self._flush_pending_ota)
-                    self.root.after(60, self._resume_after_unhide)
-            else:
-                self._tray_hidden = True
-                if self.bubble is not None:
-                    try:
-                        self.bubble.hide()
-                    except Exception:
-                        pass
-                    self.bubble = None
-                self.root.withdraw()
-        except tk.TclError:
-            pass
-
     def _track_bubble(self, dlg, from_menu=False):
         """把设置对话框纳入气泡体系：统一优先级、跟随拖动、DND 隐藏与关闭回菜单。"""
         if dlg is None:
@@ -4127,77 +3930,6 @@ class ClippyPet(ActionHotkeyMixin, ReminderMixin):
             dlg._hide_cb = self._clear_bubble
         except Exception:
             pass
-
-    def _settings_hub(self):
-        """设置选单：Cliproxy 风格气泡菜单，贴在宠物旁；点击选项后菜单收起，
-        并在同一宠物旁弹出对应的设置气泡对话框。"""
-        if (self._dnd_active or self._quitting
-                or getattr(self, "_tray_hidden", False)):
-            return
-        if self.bubble is not None:
-            self._say_swapping = True
-            try:
-                self.bubble.hide()
-            except Exception:
-                pass
-            finally:
-                self._say_swapping = False
-            self.bubble = None
-        sections = [
-            (self.tr("menu_reminders"), [
-                (self.tr("menu_water_settings"), "water"),
-                (self.tr("menu_ex_settings"), "exercise"),
-                (self.tr("menu_snooze"), "snooze"),
-                (self.tr("menu_quiet"), "quiet"),
-                (self.tr("menu_quiet2"), "quiet2"),
-            ]),
-            (self.tr("menu_pomodoro"), [
-                (self.tr("menu_pomo_settings"), "pomo"),
-            ]),
-            (self.tr("menu_window"), [
-                (self.tr("settings_hotkeys"), "hotkeys"),
-                (self.tr("menu_mirror"), "mirror"),
-                (self.tr("menu_check_update"), "update"),
-                (self.tr("menu_reset_pos"), "resetpos"),
-                (self.tr("menu_export_diag"), "diag"),
-            ]),
-        ]
-        try:
-            menu = BubbleMenu(
-                self.root, self.tr("settings_hub_title"), sections,
-                on_action=self._on_settings_menu, hide_cb=self._clear_bubble,
-                anchor=(self.root.winfo_rootx(), self.root.winfo_rooty()),
-                close_label=self.tr("settings_hub_close"),
-                accent=OTA_ACCENT)
-        except Exception:
-            logger.exception("settings bubble menu failed")
-            return
-        self._bubble_prio = 30
-        self.bubble = menu
-
-    def _return_to_settings(self):
-        """二级设置对话框取消/关闭后回到一级设置气泡菜单。"""
-        if (not self._quitting and not self._dnd_active
-                and not getattr(self, "_tray_hidden", False)):
-            self._settings_hub()
-
-    def _on_settings_menu(self, key):
-        actions = {
-            "water": lambda: self._water_settings(from_menu=True),
-            "exercise": lambda: self._exercise_settings(from_menu=True),
-            "snooze": lambda: self._snooze_settings(from_menu=True),
-            "quiet": lambda: self._quiet_settings(from_menu=True),
-            "quiet2": lambda: self._quiet2_settings(from_menu=True),
-            "pomo": lambda: self._pomo_settings(from_menu=True),
-            "hotkeys": lambda: self._hotkey_settings(from_menu=True),
-            "mirror": lambda: self._mirror_settings(from_menu=True),
-            "update": lambda: self._check_updates(manual=True),
-            "resetpos": self._reset_position,
-            "diag": self._export_diagnostics,
-        }
-        fn = actions.get(key)
-        if fn is not None:
-            fn()
 
     # ---------- v0.3.0 皮肤按需下载 ----------
     def _skin_dir(self, sid):
@@ -4934,7 +4666,8 @@ class ClippyPet(ActionHotkeyMixin, ReminderMixin):
                     self.tr("ota_updated_ok", n=APP_VERSION, old=v),
                     auto_hide_ms=8000))
         try:
-            _diag("MAINLOOP-START")
+            _diag("MAINLOOP-START startup_ms=%.1f" % (
+                (time.perf_counter() - _PROCESS_T0) * 1000))
         except Exception:
             pass
         self.root.mainloop()
@@ -4956,6 +4689,7 @@ if __name__ == "__main__":
     _diag("START")
     atexit.register(lambda: _diag("EXIT-atexit"))
     app = ClippyPet()
-    _diag("WINDOW-CREATED")
+    _diag("WINDOW-CREATED ms=%.1f" % (
+        (time.perf_counter() - _PROCESS_T0) * 1000))
     app.run()
     _diag("AFTER-MAINLOOP")

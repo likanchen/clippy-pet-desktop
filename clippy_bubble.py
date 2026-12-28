@@ -167,7 +167,7 @@ class SpeechBubble(tk.Toplevel):
                                    buttons, edge, tp, accent=accent))
         cv = tk.Canvas(self, width=int(round(w2 * UI_SCALE)),
                        height=int(round(h2 * UI_SCALE)), bg=self.BG,
-                       highlightthickness=0, bd=0)
+                       highlightthickness=0, bd=0, takefocus=1)
         cv.pack()
         self._cv = cv
         self._img = cv.create_image(int(round(w2 * UI_SCALE)) // 2,
@@ -189,6 +189,18 @@ class SpeechBubble(tk.Toplevel):
                               int((30 + oy) * UI_SCALE))
         cv.bind("<Button-1>", self._on_click)
         cv.bind("<Motion>", self._on_motion)
+        # 键盘操作（不抢焦点；点击气泡聚焦后可用）：Tab/↑↓ 选择、Enter/空格执行、Esc 关闭
+        self._accent = accent or (37, 116, 214)
+        self._kb_sel = -1
+        self._kb_box = None
+        self._kb_targets = list(self._buttons) + [(self._close_rect, None)]
+        self.bind("<Escape>", lambda _e: self.hide())
+        for seq in ("<Tab>", "<Down>"):
+            self.bind(seq, lambda _e: self._kb_move(1))
+        for seq in ("<Shift-Tab>", "<Up>"):
+            self.bind(seq, lambda _e: self._kb_move(-1))
+        for seq in ("<Return>", "<space>"):
+            self.bind(seq, lambda _e: self._kb_activate())
 
         self.geometry(f"+{bx}+{by}")
         if auto_hide_ms:
@@ -199,6 +211,12 @@ class SpeechBubble(tk.Toplevel):
         return x1 <= px <= x2 and y1 <= py <= y2
 
     def _on_click(self, e):
+        cv = getattr(self, "_cv", None)
+        if cv is not None:
+            try:
+                cv.focus_set()
+            except tk.TclError:
+                pass
         for rect, key in self._buttons:
             if self._in_rect(e.x, e.y, rect):
                 self.hide()
@@ -215,6 +233,46 @@ class SpeechBubble(tk.Toplevel):
         over = any(self._in_rect(e.x, e.y, r) for r, _ in self._buttons) \
             or self._in_rect(e.x, e.y, self._close_rect)
         self._cv.config(cursor="hand2" if over else "")
+
+    def _kb_focus(self, index):
+        if self._kb_box is not None:
+            try:
+                self._cv.delete(self._kb_box)
+            except tk.TclError:
+                pass
+            self._kb_box = None
+        if not (0 <= index < len(self._kb_targets)):
+            return
+        rect, _key = self._kb_targets[index]
+        accent = self._accent
+        if isinstance(accent, (tuple, list)):
+            accent = "#%02x%02x%02x" % tuple(accent[:3])
+        try:
+            self._kb_box = self._cv.create_rectangle(
+                rect[0], rect[1], rect[2], rect[3],
+                outline=str(accent), width=2)
+        except tk.TclError:
+            self._kb_box = None
+
+    def _kb_move(self, delta):
+        if not self._kb_targets:
+            return
+        if self._kb_sel < 0:
+            self._kb_sel = 0 if delta > 0 else len(self._kb_targets) - 1
+        else:
+            self._kb_sel = (self._kb_sel + delta) % len(self._kb_targets)
+        self._kb_focus(self._kb_sel)
+
+    def _kb_activate(self):
+        if not self._kb_targets:
+            self.hide()
+            return
+        if self._kb_sel < 0:
+            self._kb_sel = 0
+        _rect, key = self._kb_targets[self._kb_sel]
+        self.hide()
+        if key is not None and callable(self.on_action):
+            self.on_action(key)
 
     def hide(self):
         if self._auto_job is not None:
@@ -807,6 +865,25 @@ class BubbleMenu(tk.Toplevel):
         cv.bind("<Button-1>", self._on_click)
         cv.bind("<Motion>", self._on_motion)
         self.geometry(f"+{bx}+{by}")
+        # 键盘可访问性：Tab/↑↓ 选择条目，Enter/空格执行，Esc 关闭
+        self._accent = accent or (37, 116, 214)
+        self._kb_sel = -1
+        self._kb_box = None
+        self._kb_targets = [
+            (rect, key) for rect, key in self._hits
+        ] + [(self._close_rect, None)]
+        for seq in ("<Escape>",):
+            self.bind(seq, lambda _e: self.hide())
+        for seq in ("<Tab>", "<Down>"):
+            self.bind(seq, lambda _e: self._kb_move(1))
+        for seq in ("<Shift-Tab>", "<Up>"):
+            self.bind(seq, lambda _e: self._kb_move(-1))
+        for seq in ("<Return>", "<space>"):
+            self.bind(seq, lambda _e: self._kb_activate())
+        try:
+            cv.focus_set()
+        except tk.TclError:
+            pass
 
     @staticmethod
     def _in(px, py, rect):
@@ -827,6 +904,49 @@ class BubbleMenu(tk.Toplevel):
         over = any(self._in(e.x, e.y, r) for r, _k in self._hits) or \
             self._in(e.x, e.y, self._close_rect)
         self._cv.config(cursor="hand2" if over else "")
+
+    def _kb_focus(self, index):
+        """在画布上高亮当前键盘选中项。"""
+        if self._kb_box is not None:
+            try:
+                self._cv.delete(self._kb_box)
+            except tk.TclError:
+                pass
+            self._kb_box = None
+        if not (0 <= index < len(self._kb_targets)):
+            return
+        rect, _key = self._kb_targets[index]
+        accent = self._accent
+        if isinstance(accent, (tuple, list)):
+            color = "#%02x%02x%02x" % tuple(accent[:3])
+        else:
+            color = str(accent)
+        try:
+            self._kb_box = self._cv.create_rectangle(
+                rect[0], rect[1], rect[2], rect[3], outline=color, width=2)
+        except tk.TclError:
+            self._kb_box = None
+
+    def _kb_move(self, delta):
+        if not self._kb_targets:
+            return
+        if self._kb_sel < 0:
+            self._kb_sel = 0 if delta > 0 else len(self._kb_targets) - 1
+        else:
+            self._kb_sel = (self._kb_sel + delta) % len(self._kb_targets)
+        self._kb_focus(self._kb_sel)
+
+    def _kb_activate(self):
+        if not self._kb_targets:
+            self.hide()
+            return
+        if self._kb_sel < 0:
+            self._kb_sel = 0
+        index = self._kb_sel
+        _rect, key = self._kb_targets[index]
+        self.hide()
+        if key is not None and callable(self.on_action):
+            self.on_action(key)
 
     def hide(self):
         try:

@@ -69,7 +69,8 @@ This project uses **DeepSeekV4-Flash-0731** for vibe coding.
 - **Remember window position**: saved after dragging and restored at startup, clamped into the virtual desktop across monitors
 - **High-DPI & multi-monitor**: per-monitor DPI awareness; bubbles always follow the monitor the pet is actually on; moving across monitors with different scaling or changing system scale recomputes sizes, frames and fonts automatically
 - **Bubble themes**: Appearance → Bubble theme: classic cream / dark / light, applied to message, settings, input, hotkey bubbles and the context menu
-- **System tray**: the tray right-click menu starts with "Show/hide Clippy" and a "Click-through mode" switch, then embeds the complete right-click menu (reminders / pause / schedules / health mode / to-dos / Pomodoro / appearance / window / settings, etc.); choosing a full-menu action shows the pet first (Exit excepted); the tooltip reflects DND / paused / click-through / hidden state
+- **System tray**: **left-click** the tray icon toggles show/hide (label switches between "Hide Clippy" and "Show Clippy"); the **right-click** menu starts with a checked "Click-through mode (quick)" switch, then embeds the complete right-click menu (reminders / pause / schedules / health mode / to-dos / Pomodoro / appearance / window / settings, etc.). While hidden, pure state switches (always on top, DND, pause reminders, health mode, water/exercise/eye, sound, update interval, etc.) stay hidden; actions needing UI or animation (settings, greet, history, skin switch, settings dialogs, etc.) show the pet first, and Exit stays silent. The tray menu is rebuilt only when state or menu structure changes; the tooltip reflects DND / paused / click-through / hidden state
+- **Settings hub & keyboard**: the bubble settings hub now includes health mode / eye-rest switches and action-hotkey settings; the bubble menu supports `Tab` / `↑` `↓` to select, `Enter` / `Space` to activate, and `Esc` to close (with a highlight box); input boxes, hotkey dialogs and settings dialogs support `Enter` to confirm / `Esc` to cancel
 - **Animation pauses while hidden in tray**: no per-frame decoding/rendering while hidden; resumes automatically from tray or after wake
 
 ### 🌐 Misc
@@ -91,7 +92,7 @@ This project uses **DeepSeekV4-Flash-0731** for vibe coding.
 ## 🚀 Run
 
 ### Option 1: Installer (recommended)
-Run `ClippyPet-v0.2.24-setup.exe` (Inno Setup; per-user install into
+Run `ClippyPet-v0.2.25-setup.exe` (Inno Setup; per-user install into
 `%LOCALAPPDATA%\Programs\ClippyPet`, no admin required): creates Start Menu shortcuts and
 optional desktop shortcut / launch-at-startup; uninstall from Settings → Apps or the Start Menu.
 The installed build uses the onedir layout: faster startup and automatic OTA updates.
@@ -100,8 +101,8 @@ Winget manifests are generated and locally validated — see
 community repo, `winget install likanchen.ClippyPet` will work.
 
 ### Option 2: Portable builds
-- `ClippyPet-v0.2.24.exe` (onefile): double-click to run, **no Python needed**
-- `ClippyPet-v0.2.24-windows-dir.zip` (onedir): unzip and run; faster startup, in-place OTA updates
+- `ClippyPet-v0.2.25.exe` (onefile): double-click to run, **no Python needed**
+- `ClippyPet-v0.2.25-windows-dir.zip` (onedir): unzip and run; faster startup, in-place OTA updates
 
 ### Option 3: Run from source
 Requires **Python 3.11+** (the minimum Python version for Pillow 13.0.0):
@@ -125,32 +126,35 @@ Top-level menu order: Reminders, Pause reminders, Schedules, Health mode, To-do 
 - **Pomodoro**: start / stop / settings
 - **Appearance**: perform actions (filtered per skin), size, skin, bubble theme, reset window position
 - **Window**: always on top, click-through, fullscreen DND, launch at startup, global hotkey animation + settings, action hotkeys, sound + volume, auto-check/check now/mirror/update interval
-- **Tray menu**: starts with "Show/hide Clippy" and the checked "Click-through mode" switch, followed by the complete right-click menu above (including "Check for updates" and "Exit"); rebuilt from the live menu so submenus and check/radio states stay in sync
+- **Tray menu**: starts with "Hide/Show Clippy" (left-click default) and the checked "Click-through mode (quick)" switch, followed by the complete right-click menu above (including "Check for updates" and "Exit"); shares the same declarative menu tree as the right-click menu, so submenus and check/radio states stay in sync
 - **Settings**: reminder and Pomodoro settings, hotkeys, mirror, check updates, reset position, **Export diagnostics…**
 - Others: greet, reminder history, reload phrase packs, about, language toggle, exit
 
 ## 🛠 Build the exe
 
 ```bash
-python -m PyInstaller --noconfirm --clean ClippyPet-v0.2.24.spec
-python -m PyInstaller --noconfirm --clean --distpath dist-dir ClippyPet-v0.2.24-dir.spec
+python -m PyInstaller --noconfirm --clean ClippyPet-v0.2.25.spec
+python -m PyInstaller --noconfirm --clean --distpath dist-dir ClippyPet-v0.2.25-dir.spec
 python make_installer.py --require      # requires Inno Setup 6 (ISCC.exe)
 python make_winget_manifest.py          # generate + locally validate winget manifests
 ```
-- Outputs: `dist/ClippyPet-v0.2.24.exe` (onefile), `dist-dir/ClippyPet-v0.2.24/` (onedir),
-  `dist/ClippyPet-v0.2.24-setup.exe` (~47 MB installer)
+- Outputs: `dist/ClippyPet-v0.2.25.exe` (onefile), `dist-dir/ClippyPet-v0.2.25/` (onedir),
+  `dist/ClippyPet-v0.2.25-setup.exe` (~47 MB installer)
 - Generate icon: `python make_icon.py` (creates `clippy.ico` from Clippy's first frame)
 - Settings and rotating error logs live in `%LOCALAPPDATA%\ClippyPet\`. On first launch, legacy settings beside the exe/source are migrated; the old file is retained.
-- Quality gates: `ruff` (E9/F/B) across all runtime/build scripts, `mypy` on 5 pure modules (`clippy_settings`, `clippy_ota`, `clippy_sound`, `clippy_update_helper`, `clippy_session`), Dependabot weekly for pip and Actions.
+- Quality gates: `ruff check .` (E9/F/B, runtime/build scripts + tests), `mypy` on 12 pure-logic/script modules (`clippy_settings`, `clippy_ota`, `clippy_sound`, `clippy_update_helper`, `clippy_session`, `clippy_win`, `make_*`, `make_release_notes`, `bump_version`; Tk app modules will be added incrementally), branch-coverage gate ≥ 40%, real tray regression `tests/tray_smoke.py`, and a **Python 3.11 + 3.13** test matrix; Dependabot checks pip and Actions weekly.
+- Release automation: CI and Release share `test-suite.yml`; Release extracts notes from `CHANGELOG.md`, builds and validates winget manifests then commits them to main via a bot, pins Actions to commit SHAs, and attaches best-effort build provenance. Local version bumps use `bump_version.py --version X.Y.Z` (reused by `make_release.py`).
 
 ## 📁 Project Layout
 
 ```
 clippy-pet/
-├── clippy_pet.py            # Main program (window/animation engine + tray/hotkeys/OTA/appearance)
+├── clippy_pet.py            # Main program (window/animation engine + hotkeys/OTA/appearance)
+├── clippy_tray.py           # System tray (icon/badge, menu refresh, show/hide, click-through, action pump)
+├── clippy_ui_settings.py    # Settings hub bubble menu and secondary settings entry points (health/eye/action hotkeys)
 ├── clippy_reminders.py      # Reminders/Pomodoro/health mode/eye rest/schedules/to-dos (mixin)
 ├── clippy_actions.py        # Custom action hotkeys (target validation/config/execution)
-├── clippy_menu.py           # Context menu builder
+├── clippy_menu.py           # Shared declarative menu model (Tk right-click menu + pystray tray menu)
 ├── clippy_session.py        # Lock/sleep/wake listener (dedicated thread)
 ├── clippy_settings.py       # Settings validation, migration, atomic write/backup
 ├── clippy_ota.py            # Update checks (ETag/mirror/version compare/digest parsing)
@@ -160,23 +164,26 @@ clippy-pet/
 ├── packaging/clippy_pet.iss # Inno Setup installer script
 ├── make_installer.py        # Installer build
 ├── make_winget_manifest.py  # Winget manifest generation/validation
+├── make_release_notes.py    # Extract current-version release notes from CHANGELOG
+├── bump_version.py          # Single-source version bump (APP_VERSION/spec/README/tests/iss)
 ├── assets/
 │   ├── <skin>/        # 10 skins: frames/*.png sprite frames + animations.json
 │   └── dl/skins/<skin>/     # Original official assets (agent.js + map.png)
 ├── extract_skins.py         # Skin extraction script (rebuilds assets/<skin>/ from raw assets)
-├── ClippyPet-v0.2.24.spec   # PyInstaller build config
-├── ClippyPet-v0.2.24-dir.spec  # onedir build config
+├── ClippyPet-v0.2.25.spec   # PyInstaller build config
+├── ClippyPet-v0.2.25-dir.spec  # onedir build config
 ├── make_icon.py             # exe icon generator
 ├── launch.py                # Background launcher (Task Scheduler based, survives terminal cleanup)
 ├── run_clippy-pet.bat       # No-console startup script (via Task Scheduler)
 ├── docs/                    # Screenshots, action-hotkey/phrase docs, phrase pack examples
 ├── packaging/winget/        # Winget manifests and submission notes
 └── tests/
-    ├── test_*.py              # Desktop-free regression tests (unittest, 206 cases)
+    ├── test_*.py              # Desktop-free regression tests (unittest, 210 cases)
     ├── smoke_test.py          # Desktop smoke test (assets/animation FSM/reminders/Pomodoro)
     ├── visual_regression.py   # 1x–2x + three themes visual regression (26 baselines, incl. action hotkeys)
     ├── ota_e2e.py             # Real-exe OTA end-to-end (onefile success/rollback + onedir)
-    ├── new_features_ui.py     # New-feature real Tk regression (session/schedules/health/todos/action hotkeys/theme/phrases/diagnostics)
+    ├── new_features_ui.py     # New-feature real Tk regression (session/schedules/health/todos/action hotkeys/theme/phrases/settings-hub keyboard/diagnostics)
+    ├── tray_smoke.py          # Real pystray tray regression (create/rebuild/checked sync/hidden action rules)
     └── *_test.py              # Other Windows/Tk desktop tests (hotkey, dnd, skin switch, frozen, ...)
 ```
 
@@ -201,8 +208,10 @@ Run deterministic tests without a desktop:
 
 ```bash
 python -m unittest discover -s tests -v
-python -m ruff check clippy_pet.py clippy_bubble.py clippy_ota.py clippy_win.py clippy_settings.py clippy_update_helper.py clippy_sound.py clippy_session.py clippy_reminders.py clippy_actions.py clippy_menu.py make_artifacts.py make_installer.py make_winget_manifest.py make_release.py
+python -m ruff check .
 python -m mypy
+python -m coverage run -m unittest discover -s tests
+python -m coverage report -m
 ```
 
 Run the `*_test.py` Windows/Tk desktop scripts under `tests/` as separate processes (e.g. `python tests\smoke_test.py`).
@@ -211,6 +220,7 @@ Real-window / packaged regressions (desktop session required):
 
 ```bash
 python -X utf8 tests\smoke_test.py
+python -X utf8 tests\tray_smoke.py         # real pystray tray (create/rebuild/check sync/hidden rules)
 python -X utf8 tests\run_legacy_ui.py       # 13 Tk regression scripts (incl. new feature probe)
 python -X utf8 tests\visual_regression.py   # 26 baselines at 1x/1.25x/1.5x/2x + themes
 python -X utf8 tests\ota_e2e.py             # needs built dist/ClippyPet-vX.exe (and onedir)
@@ -218,8 +228,8 @@ python -X utf8 tests\ota_e2e.py             # needs built dist/ClippyPet-vX.exe 
 
 ## Dual packages & update notes
 
-- **Dual packages**: `ClippyPet-v0.2.24-windows.zip` is the single-file onefile build (double-click to run; supports versioned-exe OTA); `ClippyPet-v0.2.24-windows-dir.zip` is the onedir build (no per-launch extraction, faster startup; supports in-place OTA). **Recommended for daily use: the onedir build or the installer** — onefile extracts ~24 MB to a temp dir on every launch (2–4 s extra on slow disks), while onedir unpacks once and starts noticeably faster; downloaded skins also sit next to the exe. Pick onefile only when you truly need a single portable file.
-- **Installer**: `ClippyPet-v0.2.24-setup.exe` (Inno Setup) installs the same content to `%LOCALAPPDATA%\Programs\ClippyPet`, per-user with optional launch-at-startup; uninstall removes Start Menu/desktop shortcuts and the startup entry. Silent install/uninstall tested locally.
+- **Dual packages**: `ClippyPet-v0.2.25-windows.zip` is the single-file onefile build (double-click to run; supports versioned-exe OTA); `ClippyPet-v0.2.25-windows-dir.zip` is the onedir build (no per-launch extraction, faster startup; supports in-place OTA). **Recommended for daily use: the onedir build or the installer** — onefile extracts ~24 MB to a temp dir on every launch (2–4 s extra on slow disks), while onedir unpacks once and starts noticeably faster; downloaded skins also sit next to the exe. Pick onefile only when you truly need a single portable file.
+- **Installer**: `ClippyPet-v0.2.25-setup.exe` (Inno Setup) installs the same content to `%LOCALAPPDATA%\Programs\ClippyPet`, per-user with optional launch-at-startup; uninstall removes Start Menu/desktop shortcuts and the startup entry. Silent install/uninstall tested locally.
 - **Automatic updates for both packages**: onefile downloads and replaces a versioned exe; onedir downloads `-windows-dir.zip`, verifies it, replaces `_internal` in place, and rolls back on failure with `update_failed.txt`; old exe / staging dirs are cleaned after success.
 - **Update mirror**: If GitHub is unreachable, set a mirror prefix in `settings.json`, e.g. `"update_mirror": "https://ghproxy.net"`; update checks fall back to `<mirror>/<api-url>` and downloads / `SHA256SUMS` retry via the mirror automatically.
 - **Community translation**: Drop `tr_zh.json` / `tr_en.json` next to the exe (or in the user data dir) to override built-in strings; `phrases_zh.json` / `phrases_en.json` override phrase lists (see [docs/phrases.md](docs/phrases.md), Chinese).
